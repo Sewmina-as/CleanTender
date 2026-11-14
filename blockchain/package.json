@@ -10,6 +10,7 @@
   "license": "ISC",
   "description": "",
   "dependencies": {
-    "@meshsdk/core": "^1.9.1"
+    "@meshsdk/core": "^1.9.1",
+    "@meshsdk/core-csl": "^1.9.1"
   }
 }
