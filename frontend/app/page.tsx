@@ -1,257 +1,408 @@
 "use client";
-import { useRef, useState } from "react";
-import {
-  motion, AnimatePresence, MotionConfig, useScroll, useSpring, useTransform,
-  useMotionValueEvent, useAnimationControls, type MotionValue,
-} from "framer-motion";
+import { useState, useRef, useEffect } from "react";
 
-const ease = [0.22, 1, 0.36, 1] as const;
-const INK = "46,42,92", MUTED = "111,108,133", WHITE = "255,255,255";
-const nav = [["Home", "#top"], ["The problem", "#problem"], ["How it works", "#how"], ["Features", "#features"]];
-const stack = ["Midnight", "Cardano", "Zero-knowledge proofs", "Smart-contract escrow", "Milestone payments", "Public audit trail"];
-const headline = ["Fair tenders.", "Sealed until", "the deadline."];
-const steps = [
-  { tag: "Midnight", t: "Vendors seal their bids", d: "Each bid is locked with zero-knowledge proofs. Nobody sees a price, not the buyer and not the platform.",
-    rows: [["Vendor A", "▮▮▮▮▮▮ sealed"], ["Vendor B", "▮▮▮▮▮▮ sealed"], ["Vendor C", "▮▮▮▮▮▮ sealed"]] },
-  { tag: "Midnight", t: "The deadline passes, bids open", d: "Sealed bids open together. Vendors prove they meet the requirements without exposing company data.",
-    rows: [["Registered business", "Proof valid"], ["Tax clearance", "Proof valid"], ["No conflict of interest", "Proof valid"]] },
-  { tag: "Cardano", t: "The winner is funded in escrow", d: "The award is recorded and the contract value is locked in a Cardano smart contract.",
-    rows: [["Contract value", "LKR 82,000,000"], ["Status", "Locked in escrow"], ["Release rule", "Per verified milestone"]] },
-  { tag: "Cardano", t: "Funds release by milestone", d: "Each verified milestone releases its share, and every payment lands on a public audit trail.",
-    rows: [["Mobilisation", "25% released", 1], ["Construction", "50% released", 1], ["Handover", "25% pending", 0]] },
+/* ─── Static data ─────────────────────────────────────────────────────────── */
+
+const NAV = [
+  { label: "Home",         href: "#hero" },
+  { label: "The Problem",  href: "#problem" },
+  { label: "How It Works", href: "#how-it-works" },
+  { label: "Features",     href: "#features" },
 ];
-const services = [
-  { t: "Sealed-Bid Submission", i: "🔒", d: "Bids are cryptographically sealed at submission and stay unreadable until the deadline passes." },
-  { t: "Compliance Verification", i: "✔", d: "Zero-knowledge proofs confirm a vendor meets tender requirements without exposing private company data." },
-  { t: "Milestone Escrow", i: "◈", d: "Grant and contract funds are locked on Cardano and released step by step as milestones are verified." },
-  { t: "Public Audit Trail", i: "▥", d: "Every award and payment is recorded on an immutable ledger that auditors and the public can check." },
+
+const STEPS = [
+  {
+    num: "01",
+    chain: "Midnight",
+    title: "Vendors seal their bids",
+    desc: "Each bid is cryptographically sealed using zero-knowledge proofs. No one — not the buyer, not the platform — can see any price before the deadline.",
+    rows: [
+      { label: "Vendor A",  value: "▮▮▮▮▮▮  sealed",  bar: null },
+      { label: "Vendor B",  value: "▮▮▮▮▮▮  sealed",  bar: null },
+      { label: "Vendor C",  value: "▮▮▮▮▮▮  sealed",  bar: null },
+    ],
+  },
+  {
+    num: "02",
+    chain: "Midnight",
+    title: "Deadline passes — proofs validate",
+    desc: "All bids open simultaneously. Zero-knowledge proofs confirm compliance without exposing any private company data.",
+    rows: [
+      { label: "Registered business",    value: "✓ Proof valid", bar: null },
+      { label: "Tax clearance",          value: "✓ Proof valid", bar: null },
+      { label: "No conflict of interest",value: "✓ Proof valid", bar: null },
+    ],
+  },
+  {
+    num: "03",
+    chain: "Cardano",
+    title: "Winner funded in escrow",
+    desc: "The winning award is recorded on-chain and the full contract value is immediately locked in a Cardano smart contract.",
+    rows: [
+      { label: "Contract value", value: "LKR 82,000,000",        bar: null },
+      { label: "Status",         value: "Locked in escrow",       bar: null },
+      { label: "Release rule",   value: "Per verified milestone", bar: null },
+    ],
+  },
+  {
+    num: "04",
+    chain: "Cardano",
+    title: "Funds release by milestone",
+    desc: "Each verified milestone unlocks its payment slice. Every transaction is permanently recorded on a public audit trail.",
+    rows: [
+      { label: "Mobilisation", value: "25% released", bar: 1   },
+      { label: "Construction", value: "50% released", bar: 1   },
+      { label: "Handover",     value: "25% pending",  bar: 0   },
+    ],
+  },
 ];
-const stats = [["10–20%", "Budget lost to tender manipulation"], ["0", "Bids visible before the deadline"], ["2", "Chains working together"]];
 
-/* Words start as black redaction blocks and are declassified as you scroll. */
-function Word({ w, p, a, b, tone }: { w: string; p: MotionValue<number>; a: number; b: number; tone: string }) {
-  const color = useTransform(p, [a, b], [`rgba(${tone},0)`, `rgba(${tone},1)`]);
-  const backgroundColor = useTransform(p, [a, b], [`rgba(${tone},.9)`, `rgba(${tone},0)`]);
-  return <><motion.span className="w" style={{ color, backgroundColor }}>{w}</motion.span>{" "}</>;
-}
-function ScrollWords({ text, tone = INK }: { text: string; tone?: string }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const { scrollYProgress: p } = useScroll({ target: ref, offset: ["start 0.92", "end 0.5"] });
-  const ws = text.split(" ");
-  return (
-    <span ref={ref} className="sw">
-      {ws.map((w, i) => {
-        const a = (i / ws.length) * 0.8;
-        return <Word key={i} w={w} p={p} a={a} b={a + 0.2} tone={tone} />;
-      })}
-    </span>
-  );
-}
+const FEATURES = [
+  { icon: "🔒", title: "Sealed-Bid Submission",   desc: "Bids are cryptographically sealed at submission and stay unreadable until the deadline passes." },
+  { icon: "✅", title: "Compliance Verification", desc: "ZK proofs confirm a vendor meets requirements without exposing any private company data." },
+  { icon: "🏦", title: "Milestone Escrow",         desc: "Funds are locked on Cardano and released step by step as milestones are independently verified." },
+  { icon: "📋", title: "Public Audit Trail",       desc: "Every award and payment is recorded on an immutable ledger that auditors and the public can inspect." },
+];
 
-function Chip({ className, d, delay, children }: { className: string; d: number; delay: number; children: React.ReactNode }) {
-  return (
-    <motion.div className={`chip ${className}`} initial={{ opacity: 0, scale: 0.9 }}
-      animate={{ opacity: 1, scale: 1, y: [0, -7, 0] }}
-      transition={{ opacity: { delay }, scale: { delay, duration: 0.7, ease }, y: { duration: d, repeat: Infinity, ease: "easeInOut", delay } }}>
-      {children}
-    </motion.div>
-  );
+const STATS = [
+  { num: "10–20%", label: "Budget lost to tender manipulation" },
+  { num: "0",      label: "Bids visible before the deadline"   },
+  { num: "2",      label: "Chains working together"            },
+];
+
+const TECH = ["Midnight", "Cardano", "Zero-knowledge proofs", "Smart-contract escrow", "Milestone payments", "Public audit trail"];
+
+/* ─── Smooth scroll helper ────────────────────────────────────────────────── */
+function scrollTo(id: string) {
+  document.querySelector(id)?.scrollIntoView({ behavior: "smooth", block: "start" });
 }
 
-/* A sealed tender envelope that refuses to open early. */
-function Envelope() {
-  const flap = useAnimationControls();
-  const [denied, setDenied] = useState(false);
-  const tap = () => {
-    flap.start({ rotateX: [0, -38, 0], transition: { duration: 0.7, ease } });
-    setDenied(true);
-    setTimeout(() => setDenied(false), 2000);
-  };
-  return (
-    <motion.button className="env" onClick={tap} aria-label="Try to open the sealed tender"
-      initial={{ y: 60, opacity: 0, rotate: -4 }} animate={{ y: 0, opacity: 1, rotate: -4 }}
-      whileHover={{ rotate: -1, scale: 1.03 }} transition={{ duration: 1.1, ease, delay: 0.5 }}>
-      <motion.span className="flap" animate={flap} />
-      <motion.span className="wax" animate={{ boxShadow: ["0 0 0 0 rgba(255,127,30,.5)", "0 0 0 16px rgba(255,127,30,0)"] }}
-        transition={{ duration: 2.2, repeat: Infinity }}>🔒</motion.span>
-      <span className="env-text">
-        <small>Tender CT-0417</small>
-        <b>{denied ? "Sealed until the deadline" : "LKR ▮▮▮▮▮▮▮"}</b>
-      </span>
-    </motion.button>
-  );
-}
+/* ─── Demo Modal ──────────────────────────────────────────────────────────── */
+function DemoModal({ onClose }: { onClose: () => void }) {
+  const [done, setDone] = useState(false);
+  const [form, setForm] = useState({ name: "", org: "", email: "", role: "" });
 
-function Step({ s, i, p }: { s: (typeof steps)[number]; i: number; p: MotionValue<number> }) {
-  const a = i / 4, b = (i + 1) / 4;
-  const range = [Math.max(0, a - 0.1), a, b, Math.min(1, b + 0.1)];
-  const first = i === 0, last = i === 3;
-  const opacity = useTransform(p, range, [first ? 1 : 0.22, 1, 1, last ? 1 : 0.22]);
-  const x = useTransform(p, range, [first ? 14 : 0, 14, 14, last ? 14 : 0]);
-  return (
-    <motion.li className="step" style={{ opacity, x }}>
-      <span className="tag">{s.tag}</span>
-      <h3>{s.t}</h3>
-      <p>{s.d}</p>
-    </motion.li>
-  );
-}
+  useEffect(() => {
+    const fn = (e: KeyboardEvent) => { if (e.key === "Escape") onClose(); };
+    document.addEventListener("keydown", fn);
+    return () => document.removeEventListener("keydown", fn);
+  }, [onClose]);
 
-function HowItWorks() {
-  const ref = useRef<HTMLElement>(null);
-  const { scrollYProgress: p } = useScroll({ target: ref, offset: ["start start", "end end"] });
-  const [idx, setIdx] = useState(0);
-  const fill = useSpring(p, { stiffness: 120, damping: 24 });
-  useMotionValueEvent(p, "change", (v) => setIdx(Math.min(3, Math.max(0, Math.floor(v * 4)))));
-  const s = steps[idx];
+  function submit(e: React.FormEvent) {
+    e.preventDefault();
+    setDone(true);
+  }
+
   return (
-    <section id="how" ref={ref} className="how">
-      <div className="how-stick container">
-        <div>
-          <h2>How a tender runs on CleanTender</h2>
-          <ol className="steps">{steps.map((st, i) => <Step key={st.t} s={st} i={i} p={p} />)}</ol>
-        </div>
-        <div className="stage-card">
-          <motion.div className="rail" style={{ scaleY: fill }} />
-          <AnimatePresence mode="wait">
-            <motion.div key={idx} initial={{ opacity: 0, y: 28 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }} transition={{ duration: 0.45, ease }}>
-              <span className="tag">{s.tag}</span>
-              <h3>{s.t}</h3>
-              {s.rows.map(([l, v, f], r) => (
-                <motion.div className="row" key={l} initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.15 + r * 0.12, duration: 0.5, ease }}>
-                  <span>{l}</span><b>{v}</b>
-                  {f !== undefined && <i className="meter"><motion.u initial={{ scaleX: 0 }} animate={{ scaleX: Number(f) }} transition={{ delay: 0.5 + r * 0.12, duration: 0.8, ease }} /></i>}
-                </motion.div>
-              ))}
-            </motion.div>
-          </AnimatePresence>
-        </div>
+    <div className="overlay" onClick={(e) => { if (e.target === e.currentTarget) onClose(); }} role="dialog" aria-modal="true">
+      <div className="modal">
+        <button className="modal-x" onClick={onClose} aria-label="Close">✕</button>
+
+        {done ? (
+          <div style={{ textAlign: "center", padding: "16px 0" }}>
+            <div className="success-ring">✓</div>
+            <h2 style={{ marginTop: 16 }}>You&apos;re on the list!</h2>
+            <p className="muted" style={{ marginTop: 8 }}>We&apos;ll be in touch within one business day.</p>
+            <button className="btn" style={{ marginTop: 24 }} onClick={onClose}>Close</button>
+          </div>
+        ) : (
+          <>
+            <span className="pill" style={{ marginBottom: 12 }}>#Request a Demo</span>
+            <h2>See CleanTender in action</h2>
+            <p className="muted" style={{ marginTop: 8, marginBottom: 24, fontSize: ".88rem" }}>
+              We&apos;ll walk you through a live tender — sealed bid to milestone release.
+            </p>
+            <form className="mform" onSubmit={submit}>
+              <label>Full name<input required placeholder="Priya Jayasuriya" value={form.name} onChange={e => setForm(f => ({ ...f, name: e.target.value }))} /></label>
+              <label>Organisation<input required placeholder="Ministry of Finance" value={form.org} onChange={e => setForm(f => ({ ...f, org: e.target.value }))} /></label>
+              <label>Work email<input required type="email" placeholder="priya@gov.lk" value={form.email} onChange={e => setForm(f => ({ ...f, email: e.target.value }))} /></label>
+              <label>
+                Your role
+                <select value={form.role} onChange={e => setForm(f => ({ ...f, role: e.target.value }))}>
+                  <option value="">Select…</option>
+                  <option>Procurement officer</option>
+                  <option>NGO / Grant manager</option>
+                  <option>Vendor / Contractor</option>
+                  <option>Auditor</option>
+                  <option>Researcher / Press</option>
+                </select>
+              </label>
+              <button type="submit" className="btn" style={{ marginTop: 8 }}>Book my demo →</button>
+            </form>
+          </>
+        )}
       </div>
-    </section>
+    </div>
   );
 }
 
+/* ─── Main page ───────────────────────────────────────────────────────────── */
 export default function Home() {
-  const { scrollY, scrollYProgress } = useScroll();
-  const progress = useSpring(scrollYProgress, { stiffness: 120, damping: 24 });
-  const sunY = useTransform(scrollY, [0, 600], [0, 70]);
-  const [stuck, setStuck] = useState(false);
-  const [on, setOn] = useState(0);
-  useMotionValueEvent(scrollY, "change", (v) => setStuck(v > 24));
+  const [scrolled, setScrolled]   = useState(false);
+  const [activeStep, setActiveStep] = useState(0);
+  const [demoOpen, setDemoOpen]   = useState(false);
+  const [hoverFeature, setHoverFeature] = useState(0);
+  const [envelopeDenied, setEnvelopeDenied] = useState(false);
+
+  useEffect(() => {
+    const fn = () => setScrolled(window.scrollY > 24);
+    window.addEventListener("scroll", fn, { passive: true });
+    return () => window.removeEventListener("scroll", fn);
+  }, []);
+
+  function openDemo() {
+    setDemoOpen(true);
+    document.body.style.overflow = "hidden";
+  }
+  function closeDemo() {
+    setDemoOpen(false);
+    document.body.style.overflow = "";
+  }
+
+  function tapEnvelope() {
+    setEnvelopeDenied(true);
+    setTimeout(() => setEnvelopeDenied(false), 2000);
+  }
+
+  const step = STEPS[activeStep];
 
   return (
-    <MotionConfig reducedMotion="user">
-      <motion.div className="progress" style={{ scaleX: progress }} />
-      <div id="top" />
-      <div className={`nav-bar ${stuck ? "stuck" : ""}`}>
-        <nav className="nav container" aria-label="Main">
-          <a className="logo" href="#top"><span className="logo-mark" />CleanTender</a>
-          <ul>{nav.map(([n, h]) => <li key={n}><a href={h}>{n}</a></li>)}</ul>
-          <a className="btn btn-sm" href="#demo">Request a demo</a>
+    <>
+      {/* ── Nav ──────────────────────────────────────────────────── */}
+      <div id="hero" />
+      <header className={`navbar ${scrolled ? "navbar-stuck" : ""}`}>
+        <nav className="container nav-inner">
+          <a className="logo" href="#hero" onClick={e => { e.preventDefault(); scrollTo("#hero"); }}>
+            <span className="logo-mark" />CleanTender
+          </a>
+          <ul className="nav-links">
+            {NAV.map(n => (
+              <li key={n.label}>
+                <a href={n.href} onClick={e => { e.preventDefault(); scrollTo(n.href); }}>{n.label}</a>
+              </li>
+            ))}
+          </ul>
+          <button className="btn btn-sm" onClick={openDemo}>Request a Demo</button>
         </nav>
-      </div>
-
-      <header className="hero-wrap">
-        <section className="hero container">
-          <div className="hero-copy">
-            <span className="pill">#Corruption-free procurement</span>
-            <h1>
-              {headline.map((l, i) => (
-                <span className="line" key={l}>{l}
-                  <motion.span className="bar" initial={{ scaleX: 1 }} animate={{ scaleX: 0 }} transition={{ duration: 0.9, ease, delay: 0.3 + i * 0.25 }} />
-                </span>
-              ))}
-            </h1>
-            <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 1.3, duration: 0.8 }}>
-              Vendors submit mathematically sealed bids. The winner’s funds lock in escrow. No price leaks and no money moves before a milestone is met.
-            </motion.p>
-            <motion.div className="hero-actions" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 1.5, duration: 0.8 }}>
-              <a className="btn" href="#how">See how it works</a>
-              <a className="link" href="#problem">Why tenders leak</a>
-            </motion.div>
-          </div>
-
-          <div className="stage">
-            <motion.div className="sun" style={{ y: sunY }} initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: 1.4, ease }} />
-            <Envelope />
-            <Chip className="chip-b" d={6.5} delay={1.6}><b>LKR 82M</b><small>Locked in escrow</small></Chip>
-            <Chip className="chip-c" d={7} delay={1.8}>
-              <small>Milestones verified</small>
-              <div className="bars">
-                {[30, 45, 80, 55, 90].map((h, i) => (
-                  <motion.i key={i} initial={{ height: 0 }} animate={{ height: `${h}%` }} transition={{ delay: 2.2 + i * 0.1, duration: 0.8, ease }} />
-                ))}
-              </div>
-            </Chip>
-          </div>
-        </section>
       </header>
 
-      <section className="container logos card">
-        <h2>Privacy from Midnight. Public assurance from Cardano.</h2>
-        <div>{stack.map((l) => <span key={l}>{l}</span>)}</div>
+      {/* ── Hero ─────────────────────────────────────────────────── */}
+      <section className="hero-wrap">
+        <div className="container hero-grid">
+          {/* Left copy */}
+          <div className="hero-copy">
+            <span className="pill">#Corruption-free procurement</span>
+            <h1>Fair tenders.<br />Sealed until<br />the deadline.</h1>
+            <p className="muted">
+              Vendors submit mathematically sealed bids. The winner&apos;s funds lock
+              in escrow. No price leaks — no money moves before a milestone is met.
+            </p>
+            <div className="hero-actions">
+              <button className="btn" onClick={() => scrollTo("#how-it-works")}>See how it works</button>
+              <a className="text-link" href="#problem" onClick={e => { e.preventDefault(); scrollTo("#problem"); }}>Why tenders leak →</a>
+            </div>
+          </div>
+
+          {/* Right — envelope card */}
+          <div className="hero-stage">
+            <div className="sun-orb" />
+
+            {/* Envelope */}
+            <button className="envelope" onClick={tapEnvelope} aria-label="Try to open sealed tender">
+              <div className="env-flap" />
+              <div className="env-wax">🔒</div>
+              <div className="env-body">
+                <small>Tender CT-0417</small>
+                <strong>{envelopeDenied ? "Sealed until deadline" : "LKR ▮▮▮▮▮▮▮"}</strong>
+              </div>
+            </button>
+
+            {/* Floating chips */}
+            <div className="chip chip-top">
+              <strong>LKR 82M</strong>
+              <small>Locked in escrow</small>
+            </div>
+            <div className="chip chip-bot">
+              <small>Milestones verified</small>
+              <div className="minibars">
+                {[30,45,80,55,90].map((h, i) => (
+                  <span key={i} style={{ height: `${h}%` }} />
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
       </section>
 
-      <section id="problem" className="container about">
-        <div className="about-art">
-          <div className="blob">
-            {["Vendor A", "Vendor B", "Vendor C"].map((v, i) => (
-              <motion.div key={v} className="mini" initial={{ opacity: 0, x: -30 }} whileInView={{ opacity: 1, x: 0 }}
-                viewport={{ once: true }} transition={{ delay: i * 0.15, duration: 0.7, ease }}>
+      {/* ── Tech stack strip ─────────────────────────────────────── */}
+      <div className="container">
+        <div className="tech-strip">
+          <p>Privacy from Midnight · Public assurance from Cardano</p>
+          <div className="tech-pills">
+            {TECH.map(t => <span key={t}>{t}</span>)}
+          </div>
+        </div>
+      </div>
+
+      {/* ── The Problem ──────────────────────────────────────────── */}
+      <section id="problem" className="container section-grid">
+        {/* Left art */}
+        <div className="problem-art">
+          <div className="blob-bg">
+            {["Vendor A","Vendor B","Vendor C"].map(v => (
+              <div key={v} className="vendor-row">
                 <span>{v}</span><b>🔒 ▮▮▮▮▮▮</b>
-              </motion.div>
+              </div>
             ))}
           </div>
-          <motion.div className="badge" initial={{ scale: 0, rotate: -40 }} whileInView={{ scale: 1, rotate: 0 }}
-            viewport={{ once: true }} transition={{ type: "spring", stiffness: 140, damping: 14 }}>
-            <b>100%</b>Sealed until the deadline
-          </motion.div>
+          <div className="sealed-badge">
+            <strong>100%</strong>
+            <span>Sealed until deadline</span>
+          </div>
+          <div className="loss-badge">
+            <strong>10–20%</strong>
+            <small>of budget lost to leakage</small>
+          </div>
         </div>
-        <div>
-          <span className="eyebrow">The problem</span>
-          <h2><ScrollWords text="Tender leaks quietly cost 10–20% of your budget." /></h2>
-          <p className="muted"><ScrollWords tone={MUTED} text="Envelopes, emails and central databases all depend on someone not peeking. In Sri Lanka and other emerging markets, insider bid leakage and opaque milestone tracking lead to rigged awards, delayed projects and funds that can’t be recovered. CleanTender removes trust from the process." /></p>
+
+        {/* Right copy */}
+        <div className="section-copy">
+          <span className="eyebrow">The Problem</span>
+          <h2>Tender leaks quietly cost 10–20% of your budget.</h2>
+          <p className="muted">
+            Envelopes, emails and central databases all depend on someone not peeking.
+            In Sri Lanka and other emerging markets, insider bid leakage and opaque
+            milestone tracking lead to rigged awards, delayed projects and funds that
+            can&apos;t be recovered. CleanTender removes trust from the process entirely.
+          </p>
+          <div className="problem-tags">
+            {[
+              { icon: "👁", text: "Bid prices leaked before deadline" },
+              { icon: "📧", text: "Shared via email & USB drives" },
+              { icon: "🏗", text: "Projects abandoned mid-milestone" },
+            ].map(({ icon, text }) => (
+              <div key={text} className="prob-tag">
+                <span>{icon}</span><small>{text}</small>
+              </div>
+            ))}
+          </div>
         </div>
       </section>
 
-      <HowItWorks />
+      {/* ── How It Works ─────────────────────────────────────────── */}
+      <section id="how-it-works" className="hiw-wrap">
+        <div className="container">
+          <span className="eyebrow" style={{ display: "block", marginBottom: 8 }}>How It Works</span>
+          <h2>How a tender runs on CleanTender</h2>
 
-      <section id="features" className="container services">
-        <span className="eyebrow">Platform features</span>
-        <h2><ScrollWords text="One tender, four layers of protection" /></h2>
-        <div className="grid">
-          {services.map((s, i) => (
-            <motion.article key={s.t} tabIndex={0} className={`card svc ${on === i ? "on" : ""}`}
-              onMouseEnter={() => setOn(i)} onFocus={() => setOn(i)} whileHover={{ y: -6 }} transition={{ type: "spring", stiffness: 300, damping: 24 }}>
-              {on === i && <motion.div layoutId="svc-bg" className="svc-bg" transition={{ type: "spring", stiffness: 260, damping: 30 }} />}
-              <span className="ico">{s.i}</span>
-              <h3>{s.t}</h3>
-              <p>{s.d}</p>
-            </motion.article>
+          <div className="hiw-grid">
+            {/* Left — step list */}
+            <ol className="step-list">
+              {STEPS.map((s, i) => (
+                <li key={s.num}
+                  className={`step-item ${activeStep === i ? "step-active" : ""}`}
+                  onClick={() => setActiveStep(i)}>
+                  <div className="step-meta">
+                    <span className="step-num">{s.num}</span>
+                    <span className="chain-tag">{s.chain}</span>
+                  </div>
+                  <h3>{s.title}</h3>
+                  <p>{s.desc}</p>
+                </li>
+              ))}
+            </ol>
+
+            {/* Right — preview card */}
+            <div className="preview-card">
+              <div className="rail" style={{ transform: `scaleY(${(activeStep + 1) / 4})` }} />
+
+              <div className="preview-header">
+                <span className="chain-tag">{step.chain}</span>
+                <span className="step-num-sm">Step {step.num}</span>
+              </div>
+              <h3 className="preview-title">{step.title}</h3>
+
+              {step.rows.map((row) => (
+                <div key={row.label} className="preview-row">
+                  <span>{row.label}</span>
+                  <b className={row.value.startsWith("✓") ? "ok" : ""}>{row.value}</b>
+                  {row.bar !== null && (
+                    <div className="bar-track">
+                      <div className="bar-fill" style={{ transform: `scaleX(${row.bar})` }} />
+                    </div>
+                  )}
+                </div>
+              ))}
+
+              <div className="zk-pill">
+                <span className="zk-dot" />
+                <small>{step.chain === "Midnight" ? "ZK proof verified on Midnight" : "Smart contract active on Cardano"}</small>
+              </div>
+
+              {/* Dot nav */}
+              <div className="dot-nav">
+                {STEPS.map((_, i) => (
+                  <button key={i} className={`dot ${activeStep === i ? "dot-on" : ""}`}
+                    onClick={() => setActiveStep(i)} aria-label={`Step ${i + 1}`} />
+                ))}
+              </div>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      {/* ── Features ─────────────────────────────────────────────── */}
+      <section id="features" className="container features-wrap">
+        <span className="eyebrow">Platform Features</span>
+        <h2>One tender, four layers of protection</h2>
+        <div className="features-grid">
+          {FEATURES.map((f, i) => (
+            <div key={f.title}
+              className={`feature-card ${hoverFeature === i ? "feature-on" : ""}`}
+              onMouseEnter={() => setHoverFeature(i)}
+              onFocus={() => setHoverFeature(i)}
+              tabIndex={0}>
+              <div className="feature-icon">{f.icon}</div>
+              <h3>{f.title}</h3>
+              <p>{f.desc}</p>
+            </div>
           ))}
         </div>
       </section>
 
+      {/* ── Stats / CTA Band ─────────────────────────────────────── */}
       <section id="demo" className="band">
         <div className="container">
-          <h2><ScrollWords tone={WHITE} text="Remove trust from procurement" /></h2>
-          <p><ScrollWords tone="228,225,245" text="Buyers, NGOs and institutions get a tender nobody can tamper with. Vendors get a fair contest and guaranteed funding once they win. Auditors get a record that can’t be edited." /></p>
-          <dl>
-            {stats.map(([n, l], i) => (
-              <div key={l}>
-                <dt>{n}<motion.span className="seal" initial={{ scaleX: 1 }} whileInView={{ scaleX: 0 }} viewport={{ once: true, amount: 1 }} transition={{ duration: 0.9, ease, delay: 0.3 + i * 0.25 }} /></dt>
-                <dd>{l}</dd>
+          <h2>Remove trust from procurement</h2>
+          <p>
+            Buyers, NGOs and institutions get a tender nobody can tamper with.
+            Vendors get a fair contest and guaranteed funding once they win.
+            Auditors get a record that can&apos;t be edited.
+          </p>
+
+          <div className="stats-row">
+            {STATS.map(s => (
+              <div key={s.label} className="stat-card">
+                <strong>{s.num}</strong>
+                <span>{s.label}</span>
               </div>
             ))}
-          </dl>
-          <a className="btn btn-light" href="mailto:hello@cleantender.example">Request a demo</a>
+          </div>
+
+          <button className="btn btn-light" onClick={openDemo} style={{ marginTop: 48 }}>
+            Request a Demo →
+          </button>
         </div>
       </section>
 
+      {/* ── Footer ───────────────────────────────────────────────── */}
       <footer className="footer container">
         <span className="logo"><span className="logo-mark" />CleanTender</span>
-        <small>Sealed bids on Midnight. Escrow on Cardano.</small>
+        <small>Sealed bids on Midnight · Escrow on Cardano · UniHack 2026</small>
       </footer>
-    </MotionConfig>
+
+      {/* ── Demo modal ───────────────────────────────────────────── */}
+      {demoOpen && <DemoModal onClose={closeDemo} />}
+    </>
   );
 }
