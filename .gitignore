@@ -4,3 +4,7 @@ wallet.json
 node_modules
 .env
 vendor.json
+venv
+.venv
+__pycache__
+.env

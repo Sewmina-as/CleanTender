@@ -1,21 +1,59 @@
-from fastapi import FastAPI
+import logging
+import time
+
+from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
+from sqlalchemy import text
+from starlette.responses import Response
 
-from app.routers import tenders
+from app.core.config import settings
+from app.core.errors import AppError, register_exception_handlers
+from app.db.session import engine
+from app.routers import admin, bids, documents, events, milestones, tenders
 
-app = FastAPI(title="CleanTender API")
+logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
+logger = logging.getLogger("app.access")
+
+app = FastAPI(title="CleanTender API", version="0.2.0")
+register_exception_handlers(app)
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["http://localhost:3000"],
+    allow_origins=settings.cors_origin_list,
     allow_methods=["*"],
     allow_headers=["*"],
 )
 
 
+@app.middleware("http")
+async def access_log(request: Request, call_next):  # noqa: ANN001, ANN201
+    start = time.perf_counter()
+    response: Response = await call_next(request)
+    # Method, path and status only: never headers, query strings or bodies.
+    logger.info(
+        "%s %s -> %s (%.0f ms)",
+        request.method,
+        request.url.path,
+        response.status_code,
+        (time.perf_counter() - start) * 1000,
+    )
+    return response
+
+
 @app.get("/health")
-def health():
+def health() -> dict[str, str]:
     return {"status": "ok", "service": "cleantender-api"}
 
 
-app.include_router(tenders.router)
+@app.get("/ready")
+def ready() -> dict[str, str]:
+    try:
+        with engine.connect() as conn:
+            conn.execute(text("SELECT 1"))
+    except Exception as exc:
+        raise AppError(503, "database_unavailable", "Database is not reachable") from exc
+    return {"status": "ready"}
+
+
+for module in (tenders, milestones, documents, bids, events, admin):
+    app.include_router(module.router)

@@ -1,13 +1,35 @@
 from datetime import datetime
+from typing import TYPE_CHECKING
 
-from sqlalchemy import BigInteger, DateTime, String, Text, func
-from sqlalchemy.orm import Mapped, mapped_column
+from sqlalchemy import BigInteger, CheckConstraint, DateTime, Index, String, Text, func, text
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 
 from app.db.session import Base
+
+if TYPE_CHECKING:
+    from app.models.milestone import Milestone
+
+TENDER_STATUSES = ("draft", "open", "reveal", "awarded", "completed", "cancelled")
 
 
 class Tender(Base):
     __tablename__ = "tenders"
+    __table_args__ = (
+        CheckConstraint(
+            "status IN ('draft','open','reveal','awarded','completed','cancelled')",
+            name="ck_tenders_status",
+        ),
+        CheckConstraint("reveal_end > bidding_end", name="ck_tenders_reveal_after_bidding"),
+        CheckConstraint("budget_lovelace > 0", name="ck_tenders_budget_positive"),
+        Index("ix_tenders_status", "status"),
+        Index("ix_tenders_category", "category"),
+        Index(
+            "ix_tenders_bidding_end_open", "bidding_end", postgresql_where=text("status = 'open'")
+        ),
+        Index(
+            "ix_tenders_reveal_end_reveal", "reveal_end", postgresql_where=text("status = 'reveal'")
+        ),
+    )
 
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(200))
@@ -16,12 +38,23 @@ class Tender(Base):
     budget_lovelace: Mapped[int] = mapped_column(BigInteger)
     bidding_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     reveal_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
-    # draft -> open -> reveal -> awarded -> completed
-    status: Mapped[str] = mapped_column(String(20), default="draft")
+    # draft -> open -> reveal -> awarded -> completed (or cancelled from draft/open)
+    status: Mapped[str] = mapped_column(String(20), default="draft", server_default="draft")
+    buyer_key_hash: Mapped[str | None] = mapped_column(String(56), nullable=True)
+    auditor_key_hash: Mapped[str | None] = mapped_column(String(56), nullable=True)
     escrow_tx: Mapped[str | None] = mapped_column(String(64), nullable=True)
     midnight_contract: Mapped[str | None] = mapped_column(String(64), nullable=True)
     winner_payout_key: Mapped[str | None] = mapped_column(String(56), nullable=True)
     winning_bid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
+    awarded_tx: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
+    updated_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
+    )
+
+    milestones: Mapped[list["Milestone"]] = relationship(
+        back_populates="tender",
+        order_by="Milestone.position",
+        cascade="all, delete-orphan",
+        passive_deletes=True,
     )

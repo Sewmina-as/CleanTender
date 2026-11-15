@@ -1,21 +1,89 @@
 from datetime import datetime
+from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+
+from app.schemas.common import MAX_LOVELACE, Hex56, Hex64, UtcDatetime
+
+Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=3, max_length=200)]
+Category = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+
+
+class MilestoneIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    amount_lovelace: int = Field(gt=0, le=MAX_LOVELACE)
 
 
 class TenderCreate(BaseModel):
-    title: str = Field(min_length=3, max_length=200)
-    description: str = ""
-    category: str = "general"
-    budget_lovelace: int = Field(gt=0)
-    bidding_end: datetime
-    reveal_end: datetime
+    model_config = ConfigDict(extra="forbid")
+
+    title: Title
+    description: str = Field(default="", max_length=20000)
+    category: Category = "general"
+    budget_lovelace: int = Field(gt=0, le=MAX_LOVELACE)
+    bidding_end: UtcDatetime
+    reveal_end: UtcDatetime
+    buyer_key_hash: Hex56 | None = None
+    auditor_key_hash: Hex56 | None = None
+    milestones: list[MilestoneIn] = Field(min_length=1, max_length=100)
 
     @model_validator(mode="after")
-    def reveal_after_bidding(self):
+    def _check(self) -> Self:
         if self.reveal_end <= self.bidding_end:
             raise ValueError("reveal_end must be after bidding_end")
+        total = sum(m.amount_lovelace for m in self.milestones)
+        if total != self.budget_lovelace:
+            raise ValueError("milestone amounts must add up to budget_lovelace")
         return self
+
+
+class TenderPatch(BaseModel):
+    """Draft edits. Send `milestones` to replace the plan (needed if the budget changes)."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    title: Title | None = None
+    description: str | None = Field(default=None, max_length=20000)
+    category: Category | None = None
+    budget_lovelace: int | None = Field(default=None, gt=0, le=MAX_LOVELACE)
+    bidding_end: UtcDatetime | None = None
+    reveal_end: UtcDatetime | None = None
+    buyer_key_hash: Hex56 | None = None
+    auditor_key_hash: Hex56 | None = None
+    milestones: list[MilestoneIn] | None = Field(default=None, min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def _no_null_required(self) -> Self:
+        for name in (
+            "title",
+            "description",
+            "category",
+            "budget_lovelace",
+            "bidding_end",
+            "reveal_end",
+        ):
+            if name in self.model_fields_set and getattr(self, name) is None:
+                raise ValueError(f"{name} cannot be null")
+        return self
+
+
+class PublishRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    escrow_tx: Hex64
+    midnight_contract: Hex64
+
+
+class MilestoneOut(BaseModel):
+    model_config = ConfigDict(from_attributes=True)
+
+    id: int
+    tender_id: int
+    position: int
+    amount_lovelace: int
+    status: str
+    approved_at: datetime | None
+    release_tx: str | None
+    released_at: datetime | None
 
 
 class TenderOut(BaseModel):
@@ -29,8 +97,16 @@ class TenderOut(BaseModel):
     bidding_end: datetime
     reveal_end: datetime
     status: str
+    buyer_key_hash: str | None
+    auditor_key_hash: str | None
     escrow_tx: str | None
     midnight_contract: str | None
     winner_payout_key: str | None
     winning_bid: int | None
+    awarded_tx: str | None
     created_at: datetime
+    updated_at: datetime
+
+
+class TenderDetail(TenderOut):
+    milestones: list[MilestoneOut]

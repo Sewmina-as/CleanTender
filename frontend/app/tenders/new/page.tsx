@@ -1,0 +1,104 @@
+"use client";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { createTender } from "@/lib/api";
+
+const toLovelace = (ada: string) => Math.round(parseFloat(ada || "0") * 1_000_000);
+
+export default function NewTenderPage() {
+  const router = useRouter();
+  const [title, setTitle] = useState("");
+  const [description, setDescription] = useState("");
+  const [category, setCategory] = useState("construction");
+  const [budget, setBudget] = useState("");
+  const [biddingEnd, setBiddingEnd] = useState("");
+  const [revealEnd, setRevealEnd] = useState("");
+  const [milestones, setMilestones] = useState(["", "", ""]);
+  const [error, setError] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const total = milestones.reduce((sum, m) => sum + toLovelace(m), 0);
+  const budgetLovelace = toLovelace(budget);
+
+  async function onSubmit(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    if (title.trim().length < 3) return setError("Give the tender a title (at least 3 characters).");
+    if (budgetLovelace <= 0) return setError("Enter a budget above 0.");
+    if (!biddingEnd || !revealEnd) return setError("Choose both deadlines.");
+    if (new Date(revealEnd) <= new Date(biddingEnd)) return setError("The reveal deadline must be after the bidding deadline.");
+    const parts = milestones.filter((m) => toLovelace(m) > 0);
+    if (parts.length === 0) return setError("Add at least one milestone.");
+    if (total !== budgetLovelace) return setError("The milestones must add up to the budget.");
+
+    setSaving(true);
+    try {
+      await createTender({
+        title: title.trim(),
+        description,
+        category,
+        budget_lovelace: budgetLovelace,
+        bidding_end: new Date(biddingEnd).toISOString(),
+        reveal_end: new Date(revealEnd).toISOString(),
+        milestones: parts.map((m) => ({ amount_lovelace: toLovelace(m) })),
+      });
+      router.push("/tenders");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not create the tender.");
+      setSaving(false);
+    }
+  }
+
+  return (
+    <main className="container" style={{ paddingTop: 120, paddingBottom: 80 }}>
+      <Link href="/tenders" className="link">← Tenders</Link>
+      <h1 style={{ margin: "16px 0 24px" }}>New tender</h1>
+
+      <form onSubmit={onSubmit} className="form" noValidate>
+        <label className="field">Title
+          <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} />
+        </label>
+        <label className="field">Description
+          <textarea rows={4} value={description} onChange={(e) => setDescription(e.target.value)} />
+        </label>
+        <div className="row2">
+          <label className="field">Category
+            <select value={category} onChange={(e) => setCategory(e.target.value)}>
+              {["construction", "goods", "services", "grant", "other"].map((c) => (
+                <option key={c}>{c}</option>
+              ))}
+            </select>
+          </label>
+          <label className="field">Budget (ADA)
+            <input inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="10" />
+          </label>
+        </div>
+        <div className="row2">
+          <label className="field">Bidding closes
+            <input type="datetime-local" value={biddingEnd} onChange={(e) => setBiddingEnd(e.target.value)} />
+          </label>
+          <label className="field">Reveal ends
+            <input type="datetime-local" value={revealEnd} onChange={(e) => setRevealEnd(e.target.value)} />
+          </label>
+        </div>
+
+        <fieldset className="field" style={{ border: 0, padding: 0 }}>
+          <legend>Milestones (ADA)</legend>
+          {milestones.map((m, i) => (
+            <input key={i} inputMode="decimal" aria-label={`Milestone ${i + 1}`} value={m} placeholder={`Milestone ${i + 1}`}
+              onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? e.target.value : x)))} />
+          ))}
+          <button type="button" className="link" style={{ justifySelf: "start", background: "none", border: 0, cursor: "pointer" }}
+            onClick={() => setMilestones([...milestones, ""])}>+ Add milestone</button>
+          <small className="muted">Total {(total / 1_000_000).toLocaleString()} of {(budgetLovelace / 1_000_000).toLocaleString()} ADA</small>
+        </fieldset>
+
+        {error && <p role="alert" className="err">{error}</p>}
+        <button className="btn" type="submit" disabled={saving} style={{ border: 0, cursor: "pointer", justifySelf: "start" }}>
+          {saving ? "Creating…" : "Create tender"}
+        </button>
+      </form>
+    </main>
+  );
+}
