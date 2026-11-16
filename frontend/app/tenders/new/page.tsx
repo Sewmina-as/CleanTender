@@ -86,12 +86,26 @@ export default function NewTenderPage() {
         <fieldset className="field" style={{ border: 0, padding: 0 }}>
           <legend>Milestones (ADA)</legend>
           {milestones.map((m, i) => (
-            <input key={i} inputMode="decimal" aria-label={`Milestone ${i + 1}`} value={m} placeholder={`Milestone ${i + 1}`}
-              onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? e.target.value : x)))} />
+            <input
+              key={i}
+              inputMode="decimal"
+              aria-label={`Milestone ${i + 1}`}
+              value={m}
+              placeholder={`Milestone ${i + 1}`}
+              onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? e.target.value : x)))}
+            />
           ))}
-          <button type="button" className="link" style={{ justifySelf: "start", background: "none", border: 0, cursor: "pointer" }}
-            onClick={() => setMilestones([...milestones, ""])}>+ Add milestone</button>
-          <small className="muted">Total {(total / 1_000_000).toLocaleString()} of {(budgetLovelace / 1_000_000).toLocaleString()} ADA</small>
+          <button
+            type="button"
+            className="link"
+            style={{ justifySelf: "start", background: "none", border: 0, cursor: "pointer" }}
+            onClick={() => setMilestones([...milestones, ""])}
+          >
+            + Add milestone
+          </button>
+          <small className="muted">
+            Total {(total / 1_000_000).toLocaleString()} of {(budgetLovelace / 1_000_000).toLocaleString()} ADA
+          </small>
         </fieldset>
 
         {error && <p role="alert" className="err">{error}</p>}

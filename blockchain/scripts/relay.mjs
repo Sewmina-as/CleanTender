@@ -5,22 +5,25 @@ import {
 import { applyParamsToScript } from "@meshsdk/core-csl";
 import { readFileSync } from "fs";
 
-const LOCK_TX = process.env.LOCK_TX; // transaction that locked the escrow
-if (!process.env.BLOCKFROST_KEY || !LOCK_TX) {
-  throw new Error("Set BLOCKFROST_KEY and LOCK_TX first.");
-}
+// Usage: node --experimental-wasm-modules relay.mjs <escrow_tx> [winner_file]
+const LOCK_TX = process.argv[2] ?? process.env.LOCK_TX;
+const WINNER_FILE = process.argv[3] ?? "winner.json";
+const BLOCKFROST_KEY = process.env.BLOCKFROST_KEY ?? process.env.BLOCKFROST_PROJECT_ID;
+
+if (!BLOCKFROST_KEY) throw new Error("Set BLOCKFROST_KEY (or BLOCKFROST_PROJECT_ID) first.");
+if (!/^[0-9a-f]{64}$/i.test(LOCK_TX ?? "")) throw new Error("The escrow transaction hash must be 64 hex characters.");
 
 // 1. Read Midnight's result
-const w = JSON.parse(readFileSync("winner.json", "utf8"));
+const w = JSON.parse(readFileSync(WINNER_FILE, "utf8"));
 if (!w.hasWinner) throw new Error("Midnight reports no winner.");
-if (!/^[0-9a-f]{56}$/i.test(w.winnerPayout)) throw new Error("Bad winner key in winner.json.");
+if (!/^[0-9a-f]{56}$/i.test(w.winnerPayout)) throw new Error("Bad winner key in the winner file.");
 if (!w.revealClosed && process.env.FORCE !== "1") {
-  throw new Error("The reveal window was still open when winner.json was written.");
+  throw new Error("The reveal window was still open when the winner file was written.");
 }
 console.log(`Midnight winner: bid ${w.lowestBid}, payout key ${w.winnerPayout}`);
 
 // 2. Set it on the Cardano escrow
-const provider = new BlockfrostProvider(process.env.BLOCKFROST_KEY);
+const provider = new BlockfrostProvider(BLOCKFROST_KEY);
 const wallet = new MeshWallet({
   networkId: 0, fetcher: provider, submitter: provider,
   key: { type: "mnemonic", words: JSON.parse(readFileSync("wallet.json", "utf8")) },
