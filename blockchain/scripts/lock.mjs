@@ -1,3 +1,4 @@
+import "./env.mjs";
 import {
   MeshWallet, BlockfrostProvider, MeshTxBuilder,
   serializePlutusScript, deserializeAddress, mConStr0, mConStr1,

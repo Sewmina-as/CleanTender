@@ -1,3 +1,4 @@
+import "./env.mjs";
 import {
   MeshWallet, BlockfrostProvider, MeshTxBuilder,
   serializePlutusScript, deserializeAddress, mConStr0,
@@ -5,17 +6,24 @@ import {
 import { applyParamsToScript } from "@meshsdk/core-csl";
 import { readFileSync } from "fs";
 
-const LOCK_TX = process.env.LOCK_TX; // transaction that locked the escrow
-if (!process.env.BLOCKFROST_KEY || !LOCK_TX) {
-  throw new Error("Set BLOCKFROST_KEY and LOCK_TX first.");
+// Usage: node --experimental-wasm-modules relay.mjs <escrow_tx> [winner_file]
+// (falls back to the LOCK_TX environment variable and ./winner.json)
+const LOCK_TX = process.argv[2] ?? process.env.LOCK_TX;
+const WINNER_FILE = process.argv[3] ?? "winner.json";
+
+if (!process.env.BLOCKFROST_KEY) {
+  throw new Error("No Blockfrost key found. Set BLOCKFROST_KEY, or BLOCKFROST_PROJECT_ID in backend/.env.");
+}
+if (!/^[0-9a-f]{64}$/i.test(LOCK_TX ?? "")) {
+  throw new Error("The escrow transaction hash must be 64 hex characters.");
 }
 
 // 1. Read Midnight's result
-const w = JSON.parse(readFileSync("winner.json", "utf8"));
+const w = JSON.parse(readFileSync(WINNER_FILE, "utf8"));
 if (!w.hasWinner) throw new Error("Midnight reports no winner.");
-if (!/^[0-9a-f]{56}$/i.test(w.winnerPayout)) throw new Error("Bad winner key in winner.json.");
+if (!/^[0-9a-f]{56}$/i.test(w.winnerPayout)) throw new Error("Bad winner key in the winner file.");
 if (!w.revealClosed && process.env.FORCE !== "1") {
-  throw new Error("The reveal window was still open when winner.json was written.");
+  throw new Error("The reveal window was still open when the winner file was written.");
 }
 console.log(`Midnight winner: bid ${w.lowestBid}, payout key ${w.winnerPayout}`);
 
@@ -45,6 +53,9 @@ const collateral =
   (await wallet.getCollateral())[0] ??
   utxos.find((u) => u.output.amount.length === 1 && Number(u.output.amount[0].quantity) >= 5000000);
 
+// Same terms as lock.mjs, with vendor = Some(winner from Midnight).
+// Limit: the validator requires the new datum to equal the old one except for the vendor,
+// so this only works for escrows locked by lock.mjs (milestones 2, 3 and 5 ADA).
 const newDatum = mConStr0([
   myHash, myHash, mConStr0([w.winnerPayout]), [2000000, 3000000, 5000000], 0,
 ]);

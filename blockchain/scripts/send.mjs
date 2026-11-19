@@ -1,3 +1,4 @@
+import "./env.mjs";
 import { MeshWallet, BlockfrostProvider, Transaction } from "@meshsdk/core";
 import { readFileSync } from "fs";
 
