@@ -1,24 +1,10 @@
-<<<<<<< Updated upstream
-"""Background loop: python -m app.workers.run
-
-Every step is safe to run twice, logs without secrets, and a crash in one tender does not
-stop the loop. The same services back the API routes.
-"""
-
-import logging
-import signal
-import threading
-from collections.abc import Callable
-from datetime import UTC, datetime
-from typing import Any
-
-=======
 """Background worker. Start it with:  python -m app.workers.run
 
 Every few seconds it:
   1. moves open tenders whose bidding deadline has passed to 'reveal',
   2. creates one relay job for each reveal tender whose reveal deadline has passed,
-  3. runs pending jobs (read the winner from Midnight, set it on the Cardano escrow).
+  3. runs pending jobs (read the winner from Midnight, set it on the Cardano escrow),
+  4. watches awarded tenders on Cardano and marks milestones released as they are paid.
 
 A failed job is never retried by itself. Fix the cause, check the chain, then delete the failed
 row in relay_jobs and the next loop creates a fresh job.
@@ -28,80 +14,13 @@ import time
 from datetime import datetime, timezone
 
 from sqlalchemy import select
->>>>>>> Stashed changes
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.db.session import SessionLocal
-<<<<<<< Updated upstream
-from app.services import chain_sync, relayer, tender_lifecycle
-from app.services.cardano import BlockfrostClient
-
-logger = logging.getLogger("app.worker")
-
-
-def _step(name: str, fn: Callable[[], Any]) -> Any:
-    try:
-        return fn()
-    except Exception:
-        logger.exception("worker step %s failed", name)
-        return None
-
-
-def run_once(
-    session_factory: Callable[[], Session] = SessionLocal,
-    now: datetime | None = None,
-    cardano_client: BlockfrostClient | None = None,
-) -> dict[str, Any]:
-    """One pass over the four steps. Returns a summary (used by tests and logs)."""
-    now = now or datetime.now(UTC)
-    summary: dict[str, Any] = {}
-    owns_client = False
-    project_id = settings.blockfrost_project_id.get_secret_value()
-    if cardano_client is None and project_id:
-        cardano_client = BlockfrostClient(project_id, settings.blockfrost_base_url)
-        owns_client = True
-    try:
-        with session_factory() as db:
-            summary["moved_to_reveal"] = _step(
-                "open->reveal", lambda: tender_lifecycle.advance_open_tenders(db, now)
-            )
-        with session_factory() as db:
-            _step("recover", lambda: relayer.fail_stale_running_jobs(db, now))
-            summary["jobs_queued"] = _step("enqueue", lambda: relayer.enqueue_due_jobs(db, now))
-        with session_factory() as db:
-            outcomes = _step("relay", lambda: relayer.process_pending_jobs(db, now)) or []
-            summary["relay"] = [(o.tender_id, o.result) for o in outcomes]
-        if cardano_client is not None:
-            client = cardano_client
-            with session_factory() as db:
-                summary["cardano"] = _step(
-                    "cardano-sync", lambda: chain_sync.sync_awarded_tenders(db, client)
-                )
-        else:
-            logger.info("BLOCKFROST_PROJECT_ID not set; skipping Cardano sync")
-    finally:
-        if owns_client and cardano_client is not None:
-            cardano_client.close()
-    return summary
-
-
-def main() -> None:
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
-    stop = threading.Event()
-    for sig in (signal.SIGINT, signal.SIGTERM):
-        signal.signal(sig, lambda *_: stop.set())
-    logger.info("worker started, interval %ss", settings.worker_interval_seconds)
-    while not stop.is_set():
-        summary = _step("loop", run_once) or {}
-        if any(summary.get(k) for k in ("moved_to_reveal", "jobs_queued", "relay")):
-            logger.info("worker pass: %s", summary)
-        stop.wait(settings.worker_interval_seconds)
-    logger.info("worker stopped")
-=======
 from app.models.relay_job import RelayJob
 from app.models.tender import Tender
-from app.services import relayer
+from app.services import cardano, chain_sync, relayer
 
 log = logging.getLogger("worker")
 
@@ -163,6 +82,28 @@ def step_run_next_job(db: Session) -> bool:
     return True
 
 
+def step_sync_milestones(db: Session) -> None:
+    """Reads the Cardano escrow of each awarded tender and records milestone payments."""
+    if not settings.blockfrost_project_id:
+        return
+    tenders = db.scalars(
+        select(Tender).where(
+            Tender.status == "awarded",
+            Tender.awarded_tx.is_not(None),
+            Tender.escrow_tx.is_not(None),
+        )
+    ).all()
+    for tender in tenders:
+        try:
+            chain_sync.sync_tender(db, tender)
+        except cardano.CardanoError as exc:
+            db.rollback()
+            log.warning("tender %s: could not read the escrow: %s", tender.id, exc)
+        except Exception:
+            db.rollback()
+            log.exception("tender %s: milestone sync failed", tender.id)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log.info("worker started (every %s seconds)", settings.worker_interval_seconds)
@@ -176,12 +117,12 @@ def main() -> None:
                     step_create_jobs(db)
                     while step_run_next_job(db):
                         pass
+                    step_sync_milestones(db)
             except Exception:
                 log.exception("worker loop error")
             time.sleep(settings.worker_interval_seconds)
     except KeyboardInterrupt:
         log.info("worker stopped")
->>>>>>> Stashed changes
 
 
 if __name__ == "__main__":
