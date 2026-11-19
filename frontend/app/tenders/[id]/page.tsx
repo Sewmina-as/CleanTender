@@ -1,6 +1,11 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { API_URL, getTender, listBids, listDocuments, listMilestones } from "@/lib/api";
+<<<<<<< Updated upstream
+=======
+import AutoRefresh from "./AutoRefresh";
+import PublishForm from "./PublishForm";
+>>>>>>> Stashed changes
 
 const STEPS = ["draft", "open", "reveal", "awarded", "completed"] as const;
 const HINT: Record<string, string> = {
@@ -53,6 +58,12 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
       )}
       <p className="muted">{HINT[tender.status]}</p>
 
+<<<<<<< Updated upstream
+=======
+      {["open", "reveal", "awarded"].includes(tender.status) && <AutoRefresh />}
+      {tender.status === "draft" && <PublishForm tenderId={tenderId} />}
+
+>>>>>>> Stashed changes
       <div className="facts">
         <div><span className="eyebrow">Budget</span><b>{ada(tender.budget_lovelace)} ADA</b></div>
         <div><span className="eyebrow">Bidding closes</span><b>{when(tender.bidding_end)}</b></div>

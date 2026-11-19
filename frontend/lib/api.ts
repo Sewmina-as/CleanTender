@@ -71,3 +71,12 @@ export const listBids = (id: number) => request<Bid[]>(`/tenders/${id}/bids`);
 export const listDocuments = (id: number) => request<TenderDocument[]>(`/tenders/${id}/documents`);
 export const createTender = (data: NewTender) =>
   request<Tender>("/tenders", { method: "POST", body: JSON.stringify(data) });
+<<<<<<< Updated upstream
+=======
+
+export const publishTender = (id: number, escrow_tx: string, midnight_contract: string) =>
+  request<Tender>(`/tenders/${id}/publish`, {
+    method: "POST",
+    body: JSON.stringify({ escrow_tx, midnight_contract }),
+  });
+>>>>>>> Stashed changes
