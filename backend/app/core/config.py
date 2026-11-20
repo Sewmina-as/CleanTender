@@ -2,7 +2,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
 class Settings(BaseSettings):
-    # extra="ignore": other keys in .env (Blockfrost, Midnight, ...) never crash startup
+    # extra="ignore": other keys in .env never crash startup
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str
@@ -15,6 +15,10 @@ class Settings(BaseSettings):
     relayer_read_output_file: str = "winner.json"
     relayer_command_timeout_seconds: int = 240
     relayer_max_read_attempts: int = 5
+
+    # Cardano (read only): used to notice milestone payments
+    blockfrost_project_id: str = ""
+    blockfrost_base_url: str = "https://cardano-preprod.blockfrost.io/api/v0"
 
     worker_interval_seconds: int = 30
 

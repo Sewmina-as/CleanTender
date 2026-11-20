@@ -3,7 +3,8 @@
 Every few seconds it:
   1. moves open tenders whose bidding deadline has passed to 'reveal',
   2. creates one relay job for each reveal tender whose reveal deadline has passed,
-  3. runs pending jobs (read the winner from Midnight, set it on the Cardano escrow).
+  3. runs pending jobs (read the winner from Midnight, set it on the Cardano escrow),
+  4. watches awarded tenders on Cardano and marks milestones released as they are paid.
 
 A failed job is never retried by itself. Fix the cause, check the chain, then delete the failed
 row in relay_jobs and the next loop creates a fresh job.
@@ -19,7 +20,7 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.relay_job import RelayJob
 from app.models.tender import Tender
-from app.services import relayer
+from app.services import cardano, chain_sync, relayer
 
 log = logging.getLogger("worker")
 
@@ -81,6 +82,28 @@ def step_run_next_job(db: Session) -> bool:
     return True
 
 
+def step_sync_milestones(db: Session) -> None:
+    """Reads the Cardano escrow of each awarded tender and records milestone payments."""
+    if not settings.blockfrost_project_id:
+        return
+    tenders = db.scalars(
+        select(Tender).where(
+            Tender.status == "awarded",
+            Tender.awarded_tx.is_not(None),
+            Tender.escrow_tx.is_not(None),
+        )
+    ).all()
+    for tender in tenders:
+        try:
+            chain_sync.sync_tender(db, tender)
+        except cardano.CardanoError as exc:
+            db.rollback()
+            log.warning("tender %s: could not read the escrow: %s", tender.id, exc)
+        except Exception:
+            db.rollback()
+            log.exception("tender %s: milestone sync failed", tender.id)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log.info("worker started (every %s seconds)", settings.worker_interval_seconds)
@@ -94,6 +117,7 @@ def main() -> None:
                     step_create_jobs(db)
                     while step_run_next_job(db):
                         pass
+                    step_sync_milestones(db)
             except Exception:
                 log.exception("worker loop error")
             time.sleep(settings.worker_interval_seconds)
