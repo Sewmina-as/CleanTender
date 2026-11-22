@@ -9,7 +9,7 @@ from starlette.responses import Response
 from app.core.config import settings
 from app.core.errors import AppError, register_exception_handlers
 from app.db.session import engine
-from app.routers import admin, bids, documents, events, milestones, tenders
+from app.routers import admin, auth, bids, documents, events, milestones, tenders
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("app.access")
@@ -55,5 +55,5 @@ def ready() -> dict[str, str]:
     return {"status": "ready"}
 
 
-for module in (tenders, milestones, documents, bids, events, admin):
+for module in (auth, tenders, milestones, documents, bids, events, admin):
     app.include_router(module.router)

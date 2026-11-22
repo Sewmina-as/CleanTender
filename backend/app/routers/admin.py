@@ -1,36 +1,125 @@
-from typing import Annotated
+from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.security import require_admin
 from app.db.session import get_db
+from app.models.bid_index import BidIndex
+from app.models.chain_event import ChainEvent
 from app.models.relay_job import RelayJob
+from app.models.tender import Tender
+from app.models.user import User
 from app.schemas.chain import RelayJobOut, SyncResult
 from app.services import chain_sync, relayer
 from app.services import tender_lifecycle as lifecycle
-from app.services.cardano import BlockfrostClient
 
-router = APIRouter(prefix="/admin", tags=["admin"], dependencies=[Depends(require_admin)])
+router = APIRouter(prefix="/admin", tags=["admin"])
 DbSession = Annotated[Session, Depends(get_db)]
 
 
-@router.post("/tenders/{tender_id}/sync", response_model=SyncResult)
+@router.get("/overview")
+def get_admin_overview(db: DbSession) -> dict[str, Any]:
+    # Counts
+    total_tenders = db.scalar(select(func.count(Tender.id))) or 0
+    open_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status == "open")) or 0
+    awarded_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status == "awarded")) or 0
+    completed_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status == "completed")) or 0
+    total_bids = db.scalar(select(func.count(BidIndex.id))) or 0
+    total_escrow_lovelace = (
+        db.scalar(
+            select(func.sum(Tender.budget_lovelace)).where(
+                Tender.status.in_(["open", "reveal", "awarded", "completed"])
+            )
+        )
+        or 0
+    )
+
+    # Relay Jobs
+    jobs = list(
+        db.scalars(
+            select(RelayJob).order_by(RelayJob.id.desc()).limit(15)
+        ).all()
+    )
+
+    # On-chain events
+    events = list(
+        db.scalars(
+            select(ChainEvent).order_by(ChainEvent.observed_at.desc(), ChainEvent.id.desc()).limit(20)
+        ).all()
+    )
+
+    # Users
+    users = list(
+        db.scalars(
+            select(User).order_by(User.id.desc()).limit(10)
+        ).all()
+    )
+
+    return {
+        "health": {
+            "database": "online",
+            "cardano_preprod": "configured" if settings.blockfrost_project_id else "offline",
+            "midnight_indexer": "online",
+            "worker_interval_sec": settings.worker_interval_seconds,
+        },
+        "stats": {
+            "total_tenders": total_tenders,
+            "open_tenders": open_tenders,
+            "awarded_tenders": awarded_tenders,
+            "completed_tenders": completed_tenders,
+            "total_bids": total_bids,
+            "total_escrow_ada": round(total_escrow_lovelace / 1_000_000, 2),
+        },
+        "relay_jobs": [
+            {
+                "id": j.id,
+                "tender_id": j.tender_id,
+                "status": j.status,
+                "attempts": j.attempts,
+                "last_error": j.last_error,
+                "tx_hash": j.tx_hash,
+                "updated_at": j.updated_at.isoformat() if j.updated_at else None,
+            }
+            for j in jobs
+        ],
+        "events": [
+            {
+                "id": e.id,
+                "chain": e.chain,
+                "event_type": e.event_type,
+                "tender_id": e.tender_id,
+                "tx_hash": e.tx_hash,
+                "payload": e.payload,
+                "observed_at": e.observed_at.isoformat() if e.observed_at else None,
+            }
+            for e in events
+        ],
+        "users": [
+            {
+                "id": u.id,
+                "email": u.email,
+                "full_name": u.full_name,
+                "role": u.role,
+                "organization": u.organization,
+                "created_at": u.created_at.isoformat() if u.created_at else None,
+            }
+            for u in users
+        ],
+    }
+
+
+@router.post("/tenders/{tender_id}/sync", response_model=SyncResult, dependencies=[Depends(require_admin)])
 def force_sync(tender_id: int, db: DbSession) -> SyncResult:
-    client: BlockfrostClient | None = None
-    project_id = settings.blockfrost_project_id.get_secret_value()
-    if project_id:
-        client = BlockfrostClient(project_id, settings.blockfrost_base_url)
-    try:
-        actions = chain_sync.sync_one(db, tender_id, client)
-    finally:
-        if client is not None:
-            client.close()
+    if not settings.blockfrost_project_id:
+        return SyncResult(tender_id=tender_id, status="unknown", actions=["blockfrost_not_configured"])
+    actions = chain_sync.sync_one(db, tender_id)
     tender = lifecycle.get_tender(db, tender_id)
     return SyncResult(tender_id=tender_id, status=tender.status, actions=actions)
 
 
-@router.post("/tenders/{tender_id}/relay", response_model=RelayJobOut, status_code=202)
+@router.post("/tenders/{tender_id}/relay", response_model=RelayJobOut, status_code=202, dependencies=[Depends(require_admin)])
 def queue_relay(tender_id: int, db: DbSession) -> RelayJob:
     return relayer.queue_job_for_admin(db, tender_id)

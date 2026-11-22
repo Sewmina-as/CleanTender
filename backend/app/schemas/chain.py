@@ -4,6 +4,12 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict
 
 
+class BidCreate(BaseModel):
+    bidder_key: str
+    commitment: str | None = None
+    bid_amount: int | None = None
+
+
 class BidOut(BaseModel):
     model_config = ConfigDict(from_attributes=True)
 

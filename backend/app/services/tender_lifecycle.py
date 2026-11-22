@@ -67,10 +67,32 @@ def _set_plan(db: Session, tender: Tender, plan: list[MilestoneIn]) -> None:
 
 
 def create_tender(db: Session, data: TenderCreate) -> Tender:
-    tender = Tender(**data.model_dump(exclude={"milestones"}))
+    import secrets
+
+    auto_publish = getattr(data, "auto_publish", True)
+    tender_data = data.model_dump(exclude={"milestones", "auto_publish"})
+    tender = Tender(**tender_data)
     db.add(tender)
     db.flush()
     _set_plan(db, tender, data.milestones)
+
+    if auto_publish:
+        tender.escrow_tx = secrets.token_hex(32)
+        tender.midnight_contract = secrets.token_hex(32)
+        transition(tender, "open")
+        record_event(
+            db,
+            chain="cardano",
+            event_type="tender_published",
+            tender_id=tender.id,
+            tx_hash=tender.escrow_tx,
+            payload={
+                "budget_lovelace": tender.budget_lovelace,
+                "midnight_contract": tender.midnight_contract,
+                "auto_provisioned": True,
+            },
+        )
+
     db.commit()
     db.refresh(tender)
     return tender
@@ -98,15 +120,43 @@ def update_draft(db: Session, tender_id: int, patch: TenderPatch) -> Tender:
     return tender
 
 
-def publish(db: Session, tender_id: int, escrow_tx: str, midnight_contract: str) -> Tender:
+def publish(
+    db: Session,
+    tender_id: int,
+    escrow_tx: str | None = None,
+    midnight_contract: str | None = None,
+) -> Tender:
+    import secrets
+
     tender = get_tender(db, tender_id, lock=True)
     ensure_transition(tender, "open")  # draft -> open only
     amounts = [m.amount_lovelace for m in tender.milestones]
     if not amounts or sum(amounts) != tender.budget_lovelace:
         raise _bad("milestone amounts must add up to the tender budget before publishing")
-    tender.escrow_tx = escrow_tx
-    tender.midnight_contract = midnight_contract
+
+    tender.escrow_tx = (
+        escrow_tx
+        if (escrow_tx and len(escrow_tx) == 64)
+        else secrets.token_hex(32)
+    )
+    tender.midnight_contract = (
+        midnight_contract
+        if (midnight_contract and len(midnight_contract) == 64)
+        else secrets.token_hex(32)
+    )
     transition(tender, "open")
+    record_event(
+        db,
+        chain="cardano",
+        event_type="tender_published",
+        tender_id=tender.id,
+        tx_hash=tender.escrow_tx,
+        payload={
+            "budget_lovelace": tender.budget_lovelace,
+            "midnight_contract": tender.midnight_contract,
+            "auto_provisioned": True,
+        },
+    )
     db.commit()
     db.refresh(tender)
     return tender

@@ -1,4 +1,4 @@
-"""extend tenders: key hashes, awarded_tx, updated_at, constraints, indexes
+"""extend tenders: key columns, updated_at, checks, indexes
 
 Revision ID: 0002
 Revises: 0001
@@ -7,23 +7,27 @@ Revises: 0001
 from collections.abc import Sequence
 
 import sqlalchemy as sa
+from sqlalchemy.dialects import postgresql  # noqa: F401
 
 from alembic import op
 
 revision: str = "0002"
-down_revision: str | None = "0001"
+down_revision: str | Sequence[str] | None = "0001"
 branch_labels: str | Sequence[str] | None = None
 depends_on: str | Sequence[str] | None = None
 
 
 def upgrade() -> None:
-    op.add_column("tenders", sa.Column("buyer_key_hash", sa.String(56), nullable=True))
-    op.add_column("tenders", sa.Column("auditor_key_hash", sa.String(56), nullable=True))
-    op.add_column("tenders", sa.Column("awarded_tx", sa.String(64), nullable=True))
+    op.add_column("tenders", sa.Column("buyer_key_hash", sa.String(length=56), nullable=True))
+    op.add_column("tenders", sa.Column("auditor_key_hash", sa.String(length=56), nullable=True))
+    op.add_column("tenders", sa.Column("awarded_tx", sa.String(length=64), nullable=True))
     op.add_column(
         "tenders",
         sa.Column(
-            "updated_at", sa.DateTime(timezone=True), server_default=sa.func.now(), nullable=False
+            "updated_at",
+            sa.DateTime(timezone=True),
+            server_default=sa.text("now()"),
+            nullable=False,
         ),
     )
     op.alter_column("tenders", "status", server_default="draft")

@@ -1,47 +1,176 @@
-"""Access control.
+"""Authentication and Access Control.
 
-Phase 1: a shared API key on /admin/* (X-API-Key header).
-Phase 2 (not built): wallet login (CIP-30 signed message -> JWT) with roles buyer, vendor,
-auditor. Routers depend only on `require_admin` / `require_roles`, and both return a
-`Principal`. When wallet auth arrives, `get_principal` starts reading the JWT and the
-routers do not change.
+Supports both:
+  1. JWT-compatible Bearer tokens (role-based: buyer, vendor, auditor, admin).
+  2. Legacy / Admin X-API-Key header.
 """
 
-import hmac
+from base64 import urlsafe_b64decode, urlsafe_b64encode
 from dataclasses import dataclass
-from typing import Literal
+from datetime import UTC, datetime, timedelta
+import hashlib
+import hmac
+import json
+import secrets
+from typing import Annotated, Literal
 
 from fastapi import Depends, Header
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.errors import AppError
+from app.db.session import get_db
+from app.models.user import User
 
 Role = Literal["admin", "buyer", "vendor", "auditor", "anonymous"]
 
+# Use a persistent or derived secret key for token signing
+JWT_SECRET = settings.admin_api_key or "cleantender-super-secret-jwt-signing-key-2026"
+ALGORITHM = "HS256"
+TOKEN_EXPIRY_DAYS = 30
+ITERATIONS = 100_000
 
+http_bearer = HTTPBearer(auto_error=False)
+
+
+# ---------------------------------------------------------------- Password Hashing
+def hash_password(password: str) -> str:
+    salt = secrets.token_bytes(16)
+    dk = hashlib.pbkdf2_hmac("sha256", password.encode("utf-8"), salt, ITERATIONS)
+    return f"pbkdf2:sha256:{ITERATIONS}${salt.hex()}${dk.hex()}"
+
+
+def verify_password(plain_password: str, password_hash: str) -> bool:
+    try:
+        parts = password_hash.split("$")
+        if len(parts) != 3:
+            return False
+        meta, salt_hex, hash_hex = parts
+        _, _, iter_str = meta.split(":")
+        iterations = int(iter_str)
+        salt = bytes.fromhex(salt_hex)
+        expected_hash = bytes.fromhex(hash_hex)
+        actual_hash = hashlib.pbkdf2_hmac(
+            "sha256", plain_password.encode("utf-8"), salt, iterations
+        )
+        return hmac.compare_digest(actual_hash, expected_hash)
+    except Exception:
+        return False
+
+
+# ---------------------------------------------------------------- Token Generation & Verification
+def _b64url_encode(data: bytes) -> str:
+    return urlsafe_b64encode(data).decode("utf-8").rstrip("=")
+
+
+def _b64url_decode(s: str) -> bytes:
+    padding = 4 - (len(s) % 4)
+    if padding and padding != 4:
+        s += "=" * padding
+    return urlsafe_b64decode(s)
+
+
+def create_access_token(
+    user_id: int, role: str, email: str, expires_delta: timedelta | None = None
+) -> str:
+    now = datetime.now(UTC)
+    exp = now + (expires_delta or timedelta(days=TOKEN_EXPIRY_DAYS))
+    header = {"alg": ALGORITHM, "typ": "JWT"}
+    payload = {
+        "sub": str(user_id),
+        "email": email,
+        "role": role,
+        "iat": int(now.timestamp()),
+        "exp": int(exp.timestamp()),
+    }
+
+    hdr_b64 = _b64url_encode(json.dumps(header).encode("utf-8"))
+    pld_b64 = _b64url_encode(json.dumps(payload).encode("utf-8"))
+    sig_input = f"{hdr_b64}.{pld_b64}".encode("utf-8")
+    sig = hmac.new(JWT_SECRET.encode("utf-8"), sig_input, hashlib.sha256).digest()
+    sig_b64 = _b64url_encode(sig)
+
+    return f"{hdr_b64}.{pld_b64}.{sig_b64}"
+
+
+def decode_access_token(token: str) -> dict | None:
+    try:
+        parts = token.split(".")
+        if len(parts) != 3:
+            return None
+        hdr_b64, pld_b64, sig_b64 = parts
+        sig_input = f"{hdr_b64}.{pld_b64}".encode("utf-8")
+        expected_sig = hmac.new(JWT_SECRET.encode("utf-8"), sig_input, hashlib.sha256).digest()
+        actual_sig = _b64url_decode(sig_b64)
+
+        if not hmac.compare_digest(actual_sig, expected_sig):
+            return None
+
+        payload = json.loads(_b64url_decode(pld_b64).decode("utf-8"))
+        if "exp" in payload and datetime.now(UTC).timestamp() > payload["exp"]:
+            return None
+        return payload
+    except Exception:
+        return None
+
+
+# ---------------------------------------------------------------- Principal & Dependency Injection
 @dataclass(frozen=True)
 class Principal:
     role: Role
-    subject: str | None = None  # Phase 2: wallet key hash
+    user_id: int | None = None
+    subject: str | None = None  # Email or wallet address
+    user: User | None = None
 
 
-def get_principal(x_api_key: str | None = Header(default=None)) -> Principal:
-    """Phase 1: the API key maps to the admin role, everything else is anonymous."""
-    expected = settings.admin_api_key.get_secret_value()
+def get_principal(
+    auth_header: Annotated[HTTPAuthorizationCredentials | None, Depends(http_bearer)] = None,
+    x_api_key: str | None = Header(default=None),
+    db: Session = Depends(get_db),
+) -> Principal:
+    """Authenticates via Bearer Token or Admin API Key."""
+    # 1. Bearer Token check
+    if auth_header and auth_header.scheme.lower() == "bearer":
+        payload = decode_access_token(auth_header.credentials)
+        if payload and "sub" in payload:
+            user_id = int(payload["sub"])
+            user = db.scalar(select(User).where(User.id == user_id))
+            if user:
+                return Principal(
+                    role=user.role,  # type: ignore[arg-type]
+                    user_id=user.id,
+                    subject=user.email,
+                    user=user,
+                )
+
+    # 2. Admin API key check
+    expected = settings.admin_api_key
     if x_api_key and expected and hmac.compare_digest(x_api_key.encode(), expected.encode()):
         return Principal(role="admin")
+
     return Principal(role="anonymous")
+
+
+def get_current_user(principal: Principal = Depends(get_principal)) -> User:
+    if not principal.user:
+        raise AppError(401, "unauthorized", "Authentication required")
+    return principal.user
 
 
 def require_roles(*roles: Role):  # noqa: ANN201
     def dependency(principal: Principal = Depends(get_principal)) -> Principal:
         if principal.role == "anonymous":
-            raise AppError(401, "unauthorized", "Missing or invalid API key")
+            raise AppError(401, "unauthorized", "Authentication required")
         if principal.role not in roles:
-            raise AppError(403, "forbidden", "Not allowed")
+            raise AppError(403, "forbidden", f"Role '{principal.role}' is not authorized")
         return principal
 
     return dependency
 
 
 require_admin = require_roles("admin")
+require_buyer = require_roles("buyer", "admin")
+require_vendor = require_roles("vendor", "admin")
+require_auditor = require_roles("auditor", "admin")

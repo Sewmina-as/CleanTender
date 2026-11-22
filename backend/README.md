@@ -1,102 +1,94 @@
 # CleanTender API
 
-FastAPI backend for the CleanTender sealed-bid procurement and escrow platform. It stores
-tender details, documents and status, and carries the winner from Midnight to Cardano by
-running the scripts that already exist. It never holds a private key and never decides who
-wins.
+FastAPI backend and worker for CleanTender. It stores tenders, milestones, documents and public
+chain data, and carries the Midnight winner to the Cardano escrow by running the existing
+scripts. It never holds a private key and never decides who wins.
 
-## Setup
+## Python and virtual environment
 
-Python 3.12+ and PostgreSQL 17 (or 18).
+Use **`.venv`** and delete the other one (`venv`). Python 3.14 is what you have installed.
 
-```bash
-python -m venv .venv && source .venv/bin/activate     # Windows: .venv\Scripts\activate
-pip install -r requirements.txt
-cp .env.example .env                                   # then edit it
+```powershell
+cd D:\Workspace\CleanTender\backend
+py -3.14 -m venv .venv
+.venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
 ```
 
-Create two databases in pgAdmin (or psql): `cleantender` and `cleantender_test`.
+Copy `.env.example` to `.env` and edit it. `.env` is read once at startup: restart the API and
+the worker after editing it. Never commit it.
 
-## Migrations
+## Database and migrations
 
-```bash
-alembic upgrade head        # build the whole schema on an empty database
-alembic downgrade base      # roll everything back
-alembic revision -m "what changed"   # new migration (write it by hand, with a downgrade)
+```powershell
+alembic current            # live database: must say 0007 (the head)
+alembic upgrade head       # on the live database this does nothing: it is already at 0007
+alembic downgrade base     # scratch databases only
 ```
 
-Never call `create_all`. If your `cleantender` database already has the old `tenders` table,
-run `alembic stamp 0001` once, then `alembic upgrade head`.
+`alembic upgrade head` on an EMPTY database builds the whole schema. Never `stamp`, drop or
+re-run anything against the live database. Revisions 0001 to 0007 are the original history
+and build the live schema completely. New changes start at 0008.
 
-Migrations: 0001 baseline tenders, 0002 extend tenders, 0003 milestones, 0004 documents,
-0005 bids_index, 0006 chain_events, 0007 relay_jobs.
+**Prove the migrations against the live database first** (read only on live):
+
+```powershell
+python scripts/verify_migrations.py --pg-bin "C:/Program Files/PostgreSQL/17/bin"
+```
+
+It builds a scratch database from the migrations, diffs `pg_dump --schema-only` of both at the
+live revision, runs `alembic check` and a full downgrade, then drops the scratch database.
+Back up the live database (`pg_dump`) before running `alembic upgrade head` on it.
 
 ## Run
 
-```bash
-uvicorn app.main:app --reload          # API, docs at http://localhost:8000/docs
-python -m app.workers.run              # background worker (separate terminal)
+```powershell
+uvicorn app.main:app --reload          # http://localhost:8000/docs
+python -m app.workers.run              # second terminal
 ```
 
 ## Test and lint
 
-```bash
-# Optional: defaults to postgresql+psycopg://postgres:postgres@localhost:5432/cleantender_test
-export TEST_DATABASE_URL=postgresql+psycopg://USER:PASSWORD@localhost:5432/cleantender_test
+Create nothing by hand: the tests create `cleantender_test` (the name must end in `_test`) and
+never touch the live database or a real chain (subprocess and Blockfrost are mocked).
+
+```powershell
+$env:TEST_DATABASE_URL = "postgresql+psycopg://USER:PASSWORD@localhost:5432/cleantender_test"
 pytest
 ruff check .
 ```
 
-Tests use the `cleantender_test` database (created if missing; the name must end in `_test`).
-Subprocess and Blockfrost are mocked, so no test touches a real chain.
-
-## The relayer commands
-
-`RELAYER_READ_COMMAND` and `RELAYER_RELAY_COMMAND` are split with `shlex` and run **without a
-shell**, with a timeout and captured output. Values such as the contract address are passed as
-separate arguments and cannot inject anything.
-
-* Reader: receives the Midnight contract address (as the last argument, or where `{contract}`
-  appears; `{out}` is a temp file path if the reader can write one). It must print or write the
-  JSON `{contractAddress, revealEnd, checkedAt, revealClosed, hasWinner, lowestBid,
-  winnerPayout}`. Exit 0 ok, 2 reveal still open (retry later), 3 no bids revealed. If the reader
-  always writes the same file (for example `winner.json`), set `RELAYER_READ_OUTPUT_FILE`
-  (relative to `RELAYER_WORKDIR`); the file is deleted before each run so a stale answer is
-  never used.
-* Relay: receives the escrow tx hash and the winner file path (last two arguments, or at
-  `{escrow_tx}` / `{winner_file}`). Must print a line ending `Transaction hash: <64 hex>`.
-* Windows tip: reader runs in Ubuntu on WSL, so use `wsl -d Ubuntu -- ...` in the command and
-  forward slashes in paths.
-
-Relay safety rules implemented in `app/services/relayer.py`: nothing runs before `reveal_end`
-and the reader must say `revealClosed` and `hasWinner`; `winnerPayout` must be exactly 56 hex;
-one live job per tender (partial unique index); jobs are claimed with
-`FOR UPDATE SKIP LOCKED`; failures retry with exponential backoff up to
-`RELAYER_MAX_ATTEMPTS`; success stores the winner, sets `awarded` and writes a `chain_events`
-row. If it cannot be sure whether a transaction was sent (timeout, or success without a hash
-line) the job is marked `failed` and is never retried automatically: check the chain, then
-`POST /admin/tenders/{id}/relay` to queue a new one.
-
-## Worker loop (every `WORKER_INTERVAL_SECONDS`)
+## What the worker does every `WORKER_INTERVAL_SECONDS`
 
 1. `open` tenders past `bidding_end` become `reveal`.
-2. `reveal` tenders past `reveal_end` with no job get a relay job.
-3. Pending relay jobs run.
-4. `awarded` tenders are synced from Cardano (needs `BLOCKFROST_PROJECT_ID`): milestones are
-   marked released as the escrow `paid_count` grows, and the tender completes when all are.
+2. `reveal` tenders past `reveal_end` with no job get one relay job.
+3. Pending jobs run: the reader reads the Midnight winner, then the relay script sets it on Cardano.
+4. Public Midnight bids are stored in `bids_index` (throttled, `BIDS_SYNC_INTERVAL_SECONDS`).
+5. Awarded tenders are synced from Cardano: milestones are marked released, and the tender completes.
 
-## API
+Safety rules: a job never relays before `reveal_end`; there is at most one live job per tender
+(database index); a tender that is already awarded is never relayed again; a relay timeout, a
+relay failure, or a relay without a transaction hash line fails the job and is never retried by
+itself (check the chain, then `POST /admin/tenders/{id}/relay`); a read failure retries up to
+`RELAYER_MAX_READ_ATTEMPTS`; reader exit code 2 is "try later", not an error.
+Failure messages keep the first and the last line of the command output.
 
-All routes are listed at `/docs`. Errors always look like
-`{"error": {"code": "...", "message": "..."}}`. `/admin/*` needs the `X-API-Key` header.
-Phase 2 (wallet login, roles) will replace `get_principal` in `app/core/security.py`; the
-routers already depend only on `require_admin` / `require_roles`.
+## Routes
 
-## Deploy
+`/docs` lists all of them. New in WS1: `PATCH /tenders/{id}` (drafts only), `POST /tenders/{id}/cancel`,
+`GET /tenders/{id}/escrow`, `GET/POST /tenders/{id}/documents`, `GET /documents/{id}/download`,
+`GET /tenders/{id}/bids`, `GET /tenders/{id}/events`, `POST /admin/tenders/{id}/relay`,
+`POST /admin/tenders/{id}/sync` (admin routes need `X-API-Key`), `GET /ready`.
+Errors are always `{"error": {"code": "...", "message": "..."}}`. Illegal status changes are 409.
+Milestones: at least 2 ADA each (2000000 lovelace) and they must add up to the budget.
 
-Build the image (`docker build -t cleantender-api .`), run `alembic upgrade head` as a release
-step, then run the API (default command) and the worker (`python -m app.workers.run`) as two
-processes from the same image. In production set `APP_ENV=production`, a real `ADMIN_API_KEY`
-(16+ characters) and explicit `CORS_ORIGINS`; the app refuses to start otherwise. Put
-`STORAGE_DIR` on a persistent volume. The image does not contain Node or the Midnight/Cardano
-scripts, so the worker needs them added (or a host that has them) for `RELAYER_*` commands.
+See `docs/READER_CONTRACT.md` (reader change still to do) and `docs/FRONTEND_NOTES.md`.
+
+## Docker
+
+```powershell
+docker build --target api -t cleantender-api .
+docker build --target worker -t cleantender-worker .
+```
+Run `alembic upgrade head` as a release step. The worker image still needs Node and the relayer
+scripts (WS4).

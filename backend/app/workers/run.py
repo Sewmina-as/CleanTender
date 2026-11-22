@@ -11,7 +11,7 @@ row in relay_jobs and the next loop creates a fresh job.
 """
 import logging
 import time
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -26,7 +26,7 @@ log = logging.getLogger("worker")
 
 
 def _now() -> datetime:
-    return datetime.now(timezone.utc)
+    return datetime.now(UTC)
 
 
 def recover_interrupted(db: Session) -> None:

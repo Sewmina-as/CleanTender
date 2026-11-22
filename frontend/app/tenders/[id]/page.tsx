@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { API_URL, getTender, listBids, listDocuments, listMilestones } from "@/lib/api";
-<<<<<<< Updated upstream
-=======
 import AutoRefresh from "./AutoRefresh";
+import BidForm from "./BidForm";
+import MilestonesList from "./MilestonesList";
 import PublishForm from "./PublishForm";
->>>>>>> Stashed changes
+import UserNav from "../../components/UserNav";
+import WalletButton from "../../components/WalletButton";
 
 const STEPS = ["draft", "open", "reveal", "awarded", "completed"] as const;
 const HINT: Record<string, string> = {
@@ -40,7 +41,13 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
 
   return (
     <main className="container" style={{ paddingTop: 120, paddingBottom: 80 }}>
-      <Link href="/tenders" className="link">← Tenders</Link>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <Link href="/tenders" className="link">← Tenders</Link>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <UserNav />
+          <WalletButton />
+        </div>
+      </div>
       <span className="eyebrow" style={{ display: "block", marginTop: 20 }}>{tender.category}</span>
       <h1 style={{ margin: "6px 0 10px" }}>{tender.title}</h1>
       <p className="muted" style={{ maxWidth: 640 }}>{tender.description || "No description."}</p>
@@ -58,12 +65,9 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
       )}
       <p className="muted">{HINT[tender.status]}</p>
 
-<<<<<<< Updated upstream
-=======
       {["open", "reveal", "awarded"].includes(tender.status) && <AutoRefresh />}
       {tender.status === "draft" && <PublishForm tenderId={tenderId} />}
-
->>>>>>> Stashed changes
+      {tender.status === "open" && <BidForm tenderId={tenderId} />}
       <div className="facts">
         <div><span className="eyebrow">Budget</span><b>{ada(tender.budget_lovelace)} ADA</b></div>
         <div><span className="eyebrow">Bidding closes</span><b>{when(tender.bidding_end)}</b></div>
@@ -87,26 +91,12 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
         </section>
       )}
 
-      <section className="block">
-        <h2>Milestones</h2>
-        {milestones.length === 0 ? (
-          <p className="muted">None defined.</p>
-        ) : (
-          <ul className="list">
-            {milestones.map((m) => (
-              <li key={m.position}>
-                <span>{m.position + 1}. {ada(m.amount_lovelace)} ADA</span>
-                <span className={`pill2 ${m.status}`}>{m.status}</span>
-                {m.release_tx && (
-                  <a className="link sm" href={`https://preprod.cardanoscan.io/transaction/${m.release_tx}`} target="_blank" rel="noreferrer">
-                    payment
-                  </a>
-                )}
-              </li>
-            ))}
-          </ul>
-        )}
-      </section>
+      <MilestonesList
+        tenderId={tenderId}
+        initialMilestones={milestones}
+        tenderStatus={tender.status}
+        budgetLovelace={tender.budget_lovelace}
+      />
 
       <section className="block">
         <h2>Bids</h2>
@@ -116,9 +106,19 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
         ) : (
           <ul className="list">
             {bids.map((b) => (
-              <li key={b.bidder_key}>
-                <code>{short(b.bidder_key)}</code>
-                <span>{b.revealed_amount != null ? `revealed: ${b.revealed_amount}` : "sealed"}</span>
+              <li key={b.bidder_key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span style={{ fontSize: "1.1rem" }}>{b.revealed_amount != null ? "🔓" : "🔒"}</span>
+                  <div>
+                    <code title={b.bidder_key}>{short(b.bidder_key)}</code>
+                    <small className="muted sm" style={{ display: "block" }}>
+                      Commitment: {short(b.commitment)}
+                    </small>
+                  </div>
+                </div>
+                <span className={`pill2 ${b.revealed_amount != null ? "approved" : ""}`}>
+                  {b.revealed_amount != null ? `ADA ${ada(b.revealed_amount)}` : "SEALED"}
+                </span>
               </li>
             ))}
           </ul>

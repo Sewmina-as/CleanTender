@@ -1,5 +1,7 @@
 "use client";
 import { useRef, useState } from "react";
+import UserNav from "./components/UserNav";
+import WalletButton from "./components/WalletButton";
 import {
   motion, AnimatePresence, MotionConfig, useScroll, useSpring, useTransform,
   useMotionValueEvent, useAnimationControls, type MotionValue,
@@ -7,7 +9,7 @@ import {
 
 const ease = [0.22, 1, 0.36, 1] as const;
 const INK = "46,42,92", MUTED = "111,108,133", WHITE = "255,255,255";
-const nav = [["Home", "#top"], ["The problem", "#problem"], ["How it works", "#how"], ["Features", "#features"], ["Tenders", "/tenders"]];
+const nav = [["Home", "#top"], ["The problem", "#problem"], ["How it works", "#how"], ["Features", "#features"], ["Tenders", "/tenders"], ["Audit Portal", "/admin"]];
 const stack = ["Midnight", "Cardano", "Zero-knowledge proofs", "Smart-contract escrow", "Milestone payments", "Public audit trail"];
 const headline = ["Fair tenders.", "Sealed until", "the deadline."];
 const steps = [
@@ -147,7 +149,10 @@ export default function Home() {
         <nav className="nav container" aria-label="Main">
           <a className="logo" href="#top"><span className="logo-mark" />CleanTender</a>
           <ul>{nav.map(([n, h]) => <li key={n}><a href={h}>{n}</a></li>)}</ul>
-          <a className="btn btn-sm" href="#demo">Request a demo</a>
+          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+            <UserNav />
+            <WalletButton />
+          </div>
         </nav>
       </div>
 
@@ -166,8 +171,8 @@ export default function Home() {
               Vendors submit mathematically sealed bids. The winner’s funds lock in escrow. No price leaks and no money moves before a milestone is met.
             </motion.p>
             <motion.div className="hero-actions" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 1.5, duration: 0.8 }}>
-              <a className="btn" href="#how">See how it works</a>
-              <a className="link" href="#problem">Why tenders leak</a>
+              <a className="btn" href="/tenders">Browse Tenders</a>
+              <a className="link" href="#how">See how it works</a>
             </motion.div>
           </div>
 

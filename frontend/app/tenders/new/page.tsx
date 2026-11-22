@@ -3,11 +3,15 @@ import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import { createTender } from "@/lib/api";
+import { useAuth } from "@/lib/authContext";
+import UserNav from "../../components/UserNav";
+import WalletButton from "../../components/WalletButton";
 
 const toLovelace = (ada: string) => Math.round(parseFloat(ada || "0") * 1_000_000);
 
 export default function NewTenderPage() {
   const router = useRouter();
+  const { user } = useAuth();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("construction");
@@ -52,8 +56,20 @@ export default function NewTenderPage() {
 
   return (
     <main className="container" style={{ paddingTop: 120, paddingBottom: 80 }}>
-      <Link href="/tenders" className="link">← Tenders</Link>
-      <h1 style={{ margin: "16px 0 24px" }}>New tender</h1>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <Link href="/tenders" className="link">← Tenders</Link>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <UserNav />
+          <WalletButton />
+        </div>
+      </div>
+      <h1 style={{ margin: "20px 0 10px" }}>New tender</h1>
+
+      {user && user.role !== "buyer" && user.role !== "admin" && (
+        <div style={{ background: "rgba(255,176,58,.15)", border: "1px solid var(--o1)", padding: "12px 16px", borderRadius: 8, marginBottom: 20, fontSize: ".84rem" }}>
+          ℹ You are currently signed in as a <b>{user.role}</b>. Only registered <b>Buyers (Procurement Entities)</b> publish government tenders.
+        </div>
+      )}
 
       <form onSubmit={onSubmit} className="form" noValidate>
         <label className="field">Title

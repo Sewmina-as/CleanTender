@@ -26,6 +26,7 @@ class TenderCreate(BaseModel):
     buyer_key_hash: Hex56 | None = None
     auditor_key_hash: Hex56 | None = None
     milestones: list[MilestoneIn] = Field(min_length=1, max_length=100)
+    auto_publish: bool = True
 
     @model_validator(mode="after")
     def _check(self) -> Self:
@@ -68,9 +69,9 @@ class TenderPatch(BaseModel):
 
 
 class PublishRequest(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    escrow_tx: Hex64
-    midnight_contract: Hex64
+    model_config = ConfigDict(extra="ignore")
+    escrow_tx: str | None = None
+    midnight_contract: str | None = None
 
 
 class MilestoneOut(BaseModel):

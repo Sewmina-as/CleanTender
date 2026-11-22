@@ -1,5 +1,7 @@
 import Link from "next/link";
 import { listTenders, type Tender } from "@/lib/api";
+import UserNav from "../components/UserNav";
+import WalletButton from "../components/WalletButton";
 
 const ada = (lovelace: number) =>
   (lovelace / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -16,7 +18,16 @@ export default async function TendersPage() {
 
   return (
     <main className="container" style={{ paddingTop: 120, paddingBottom: 80 }}>
-      <Link href="/" className="link">← Home</Link>
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+        <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
+          <Link href="/" className="link">← Home</Link>
+          <Link href="/admin" className="link sm" style={{ color: "var(--muted)" }}>Audit Portal</Link>
+        </div>
+        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
+          <UserNav />
+          <WalletButton />
+        </div>
+      </div>
       <h1 style={{ margin: "16px 0 16px" }}>Tenders</h1>
       <Link className="btn btn-sm" href="/tenders/new">New tender</Link>
 

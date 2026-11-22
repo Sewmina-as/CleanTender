@@ -1,0 +1,243 @@
+"use client";
+import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { approveMilestone, releaseMilestone, type Milestone } from "@/lib/api";
+
+const HEX64 = /^[0-9a-fA-F]{64}$/;
+const ada = (n: number) => (n / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 });
+const short = (h: string) => `${h.slice(0, 10)}…${h.slice(-6)}`;
+
+function generateTxHash(): string {
+  if (typeof window === "undefined" || !window.crypto) {
+    return Array.from({ length: 64 }, () => Math.floor(Math.random() * 16).toString(16)).join("");
+  }
+  const bytes = new Uint8Array(32);
+  window.crypto.getRandomValues(bytes);
+  return Array.from(bytes)
+    .map((b) => b.toString(16).padStart(2, "0"))
+    .join("");
+}
+
+export default function MilestonesList({
+  tenderId,
+  initialMilestones,
+  tenderStatus,
+  budgetLovelace,
+}: {
+  tenderId: number;
+  initialMilestones: Milestone[];
+  tenderStatus: string;
+  budgetLovelace: number;
+}) {
+  const router = useRouter();
+  const [milestones, setMilestones] = useState(initialMilestones);
+  const [actionLoading, setActionLoading] = useState<number | null>(null);
+  const [releaseTxInputs, setReleaseTxInputs] = useState<Record<number, string>>({});
+  const [openReleaseForm, setOpenReleaseForm] = useState<number | null>(null);
+  const [error, setError] = useState("");
+
+  const releasedLovelace = milestones
+    .filter((m) => m.status === "released")
+    .reduce((sum, m) => sum + m.amount_lovelace, 0);
+  const percentReleased = budgetLovelace > 0 ? Math.round((releasedLovelace / budgetLovelace) * 100) : 0;
+  const isAwarded = tenderStatus === "awarded";
+  const isCompleted = tenderStatus === "completed" || (milestones.length > 0 && milestones.every((m) => m.status === "released"));
+
+  async function handleApprove(position: number) {
+    setError("");
+    setActionLoading(position);
+    try {
+      const updated = await approveMilestone(tenderId, position);
+      setMilestones((prev) => prev.map((m) => (m.position === position ? updated : m)));
+      setOpenReleaseForm(position);
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to approve milestone.");
+    } finally {
+      setActionLoading(null);
+    }
+  }
+
+  async function handleRelease(position: number) {
+    setError("");
+    const tx = (releaseTxInputs[position] || "").trim();
+    if (!HEX64.test(tx)) {
+      return setError("Please provide a valid 64-character hex Cardano transaction hash.");
+    }
+
+    setActionLoading(position);
+    try {
+      const updated = await releaseMilestone(tenderId, position, tx);
+      setMilestones((prev) => prev.map((m) => (m.position === position ? updated : m)));
+      setOpenReleaseForm(null);
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Failed to release milestone.");
+    } finally {
+      setActionLoading(null);
+    }
+  }
+
+  function fillDemoTx(position: number) {
+    const tx = generateTxHash();
+    setReleaseTxInputs((prev) => ({ ...prev, [position]: tx }));
+    setError("");
+  }
+
+  if (milestones.length === 0) {
+    return (
+      <section className="block">
+        <h2>Milestones & Escrow Releases</h2>
+        <p className="muted">No milestones defined for this tender.</p>
+      </section>
+    );
+  }
+
+  return (
+    <section className="block">
+      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "baseline", flexWrap: "wrap", gap: 8, marginBottom: 16 }}>
+        <h2>Milestones & Escrow Releases</h2>
+        <span className="muted sm">
+          <b>{ada(releasedLovelace)}</b> of {ada(budgetLovelace)} ADA Released ({percentReleased}%)
+        </span>
+      </div>
+
+      <div style={{ height: 8, background: "rgba(46,42,92,.1)", borderRadius: 99, overflow: "hidden", marginBottom: 24 }}>
+        <div
+          style={{
+            height: "100%",
+            width: `${percentReleased}%`,
+            background: "linear-gradient(90deg, var(--o1), var(--o2))",
+            transition: "width .4s ease",
+          }}
+        />
+      </div>
+
+      {isCompleted && (
+        <div style={{ background: "rgba(74,222,128,.15)", color: "#166534", padding: "12px 18px", borderRadius: 10, marginBottom: 20, fontWeight: 600 }}>
+          🎉 All milestones have been verified and released from the Cardano escrow smart contract. Tender is fully completed!
+        </div>
+      )}
+
+      {error && <p role="alert" className="err" style={{ marginBottom: 16 }}>{error}</p>}
+
+      <div style={{ display: "grid", gap: 14 }}>
+        {milestones.map((m, idx) => {
+          const prevReleased = idx === 0 || milestones[idx - 1].status === "released";
+          const isLoading = actionLoading === m.position;
+
+          return (
+            <article
+              key={m.position}
+              className="card"
+              style={{
+                padding: "18px 22px",
+                border: m.status === "released" ? "1.5px solid rgba(74,222,128,.3)" : m.status === "approved" ? "1.5px solid rgba(255,127,30,.3)" : "1px solid rgba(46,42,92,.08)",
+              }}
+            >
+              <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 12 }}>
+                <div>
+                  <span className="eyebrow" style={{ display: "block", marginBottom: 4 }}>
+                    Milestone {m.position + 1}
+                  </span>
+                  <h3 style={{ margin: 0, fontSize: "1.1rem" }}>{ada(m.amount_lovelace)} ADA</h3>
+                </div>
+
+                <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
+                  <span className={`pill2 ${m.status}`}>
+                    {m.status === "released" ? "✔ Released" : m.status === "approved" ? "⏳ Approved" : "Pending"}
+                  </span>
+
+                  {isAwarded && m.status === "pending" && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      disabled={isLoading || !prevReleased}
+                      onClick={() => handleApprove(m.position)}
+                      title={!prevReleased ? "Release previous milestone first" : "Verify deliverables and approve milestone"}
+                      style={{
+                        padding: "6px 14px",
+                        fontSize: ".7rem",
+                        cursor: prevReleased ? "pointer" : "not-allowed",
+                        opacity: prevReleased ? 1 : 0.5,
+                      }}
+                    >
+                      {isLoading ? "Approving…" : "Approve Milestone"}
+                    </button>
+                  )}
+
+                  {isAwarded && m.status === "approved" && (
+                    <button
+                      type="button"
+                      className="btn btn-sm"
+                      onClick={() => setOpenReleaseForm(openReleaseForm === m.position ? null : m.position)}
+                      style={{
+                        padding: "6px 14px",
+                        fontSize: ".7rem",
+                        cursor: "pointer",
+                        background: "linear-gradient(135deg, #10b981, #059669)",
+                      }}
+                    >
+                      {openReleaseForm === m.position ? "Close" : "Release Payment"}
+                    </button>
+                  )}
+                </div>
+              </div>
+
+              {m.release_tx && (
+                <div style={{ marginTop: 12, paddingTop: 10, borderTop: "1px solid rgba(46,42,92,.06)", fontSize: ".82rem" }}>
+                  <span className="muted">Cardano Escrow Payout Tx: </span>
+                  <a
+                    className="link sm"
+                    href={`https://preprod.cardanoscan.io/transaction/${m.release_tx}`}
+                    target="_blank"
+                    rel="noreferrer"
+                  >
+                    {short(m.release_tx)} ↗
+                  </a>
+                </div>
+              )}
+
+              {isAwarded && m.status === "approved" && openReleaseForm === m.position && (
+                <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px dashed rgba(46,42,92,.15)" }}>
+                  <label className="field" style={{ fontSize: ".82rem" }}>
+                    <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
+                      <b>Cardano Payout Transaction Hash (64-hex)</b>
+                      <button
+                        type="button"
+                        onClick={() => fillDemoTx(m.position)}
+                        className="link sm"
+                        style={{ background: "none", border: 0, cursor: "pointer", color: "var(--o2)" }}
+                      >
+                        🎲 Test Tx Hash
+                      </button>
+                    </div>
+                    <input
+                      value={releaseTxInputs[m.position] || ""}
+                      onChange={(e) => setReleaseTxInputs({ ...releaseTxInputs, [m.position]: e.target.value })}
+                      placeholder="e.g. 9b72...4a10"
+                      spellCheck={false}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn btn-sm"
+                    disabled={isLoading}
+                    onClick={() => handleRelease(m.position)}
+                    style={{
+                      marginTop: 10,
+                      cursor: "pointer",
+                      background: "linear-gradient(135deg, #10b981, #059669)",
+                    }}
+                  >
+                    {isLoading ? "Releasing…" : `Confirm Release of ${ada(m.amount_lovelace)} ADA`}
+                  </button>
+                </div>
+              )}
+            </article>
+          );
+        })}
+      </div>
+    </section>
+  );
+}

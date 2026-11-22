@@ -1,22 +1,14 @@
 from datetime import datetime
 
-<<<<<<< Updated upstream
 from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Index, String, Text, func, text
 from sqlalchemy.orm import Mapped, mapped_column
 
 from app.db.session import Base
-=======
-from sqlalchemy import DateTime, ForeignKey, String, Text, func
-from sqlalchemy.orm import Mapped, mapped_column
-
-from app.db.session import Base
 from app.models.tender import utcnow
->>>>>>> Stashed changes
 
 
 class RelayJob(Base):
     __tablename__ = "relay_jobs"
-<<<<<<< Updated upstream
     __table_args__ = (
         CheckConstraint(
             "status IN ('pending','running','done','failed')", name="ck_relay_jobs_status"
@@ -38,21 +30,6 @@ class RelayJob(Base):
     last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
     tx_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
     next_attempt_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now()
-    )
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), server_default=func.now())
-    updated_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), server_default=func.now(), onupdate=func.now()
-=======
-
-    id: Mapped[int] = mapped_column(primary_key=True)
-    tender_id: Mapped[int] = mapped_column(ForeignKey("tenders.id", ondelete="CASCADE"))
-    # pending -> running -> done | failed
-    status: Mapped[str] = mapped_column(String(20), default="pending")
-    attempts: Mapped[int] = mapped_column(default=0)
-    last_error: Mapped[str | None] = mapped_column(Text, nullable=True)
-    tx_hash: Mapped[str | None] = mapped_column(String(64), nullable=True)
-    next_attempt_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), default=utcnow
     )
     created_at: Mapped[datetime] = mapped_column(
@@ -60,5 +37,4 @@ class RelayJob(Base):
     )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), server_default=func.now(), default=utcnow, onupdate=utcnow
->>>>>>> Stashed changes
     )
