@@ -3,15 +3,20 @@
 Every few seconds it:
   1. moves open tenders whose bidding deadline has passed to 'reveal',
   2. creates one relay job for each reveal tender whose reveal deadline has passed,
-  3. runs pending jobs (read the winner from Midnight, set it on the Cardano escrow),
-  4. watches awarded tenders on Cardano and marks milestones released as they are paid.
+  3. runs pending jobs: pick the lowest valid revealed bid (WINNER_SOURCE=database, the default)
+     or read it from Midnight (WINNER_SOURCE=midnight), then set it on the Cardano escrow,
+  4. watches awarded tenders on Cardano and marks milestones released as they are paid,
+  5. Midnight mode only: copies the public bid list from each open/reveal contract into bids_index.
 
-A failed job is never retried by itself. Fix the cause, check the chain, then delete the failed
-row in relay_jobs and the next loop creates a fresh job.
+All the real work lives in app.services (tender_lifecycle and relayer), so the API and the
+worker follow exactly the same rules.
+
+A failed job is never retried by itself. Fix the cause, check the chain, then either delete the
+failed row in relay_jobs or call POST /admin/tenders/{id}/relay to queue a fresh job.
 """
+
 import logging
 import time
-from datetime import UTC, datetime
 
 from sqlalchemy import select
 from sqlalchemy.orm import Session
@@ -20,13 +25,10 @@ from app.core.config import settings
 from app.db.session import SessionLocal
 from app.models.relay_job import RelayJob
 from app.models.tender import Tender
-from app.services import cardano, chain_sync, relayer
+from app.services import auto_open, cardano, chain_sync, midnight, midnight_sync, relayer
+from app.services import tender_lifecycle as lifecycle
 
 log = logging.getLogger("worker")
-
-
-def _now() -> datetime:
-    return datetime.now(UTC)
 
 
 def recover_interrupted(db: Session) -> None:
@@ -39,47 +41,27 @@ def recover_interrupted(db: Session) -> None:
 
 
 def step_open_to_reveal(db: Session) -> None:
-    tenders = db.scalars(select(Tender).where(Tender.status == "open", Tender.bidding_end <= _now())).all()
-    for tender in tenders:
-        tender.status = "reveal"
-        log.info("tender %s: open -> reveal", tender.id)
-    db.commit()
+    for tender_id in lifecycle.advance_open_tenders(db):
+        log.info("tender %s: open -> reveal", tender_id)
 
 
 def step_create_jobs(db: Session) -> None:
-    has_job = select(RelayJob.id).where(RelayJob.tender_id == Tender.id).exists()
-    tenders = db.scalars(
-        select(Tender).where(
-            Tender.status == "reveal",
-            Tender.reveal_end <= _now(),
-            Tender.escrow_tx.is_not(None),
-            Tender.midnight_contract.is_not(None),
-            ~has_job,
+    for tender_id in relayer.enqueue_due_jobs(db):
+        log.info("tender %s: relay job created", tender_id)
+
+
+def step_run_jobs(db: Session) -> None:
+    relayer.fail_stale_running_jobs(db)
+    # process_pending_jobs runs at most a small batch per loop, so one slow chain cannot block
+    # the milestone sync for long.
+    for outcome in relayer.process_pending_jobs(db):
+        log.info(
+            "job %s (tender %s): %s %s",
+            outcome.job_id,
+            outcome.tender_id,
+            outcome.result,
+            outcome.detail,
         )
-    ).all()
-    for tender in tenders:
-        db.add(RelayJob(tender_id=tender.id, status="pending", attempts=0, next_attempt_at=_now()))
-        log.info("tender %s: relay job created", tender.id)
-    db.commit()
-
-
-def step_run_next_job(db: Session) -> bool:
-    """Runs one due job. Returns False when there is nothing to do."""
-    job = db.scalars(
-        select(RelayJob)
-        .where(RelayJob.status == "pending", RelayJob.next_attempt_at <= _now())
-        .order_by(RelayJob.id)
-        .limit(1)
-        .with_for_update(skip_locked=True)
-    ).first()
-    if job is None:
-        return False
-    job.status = "running"
-    job_id = job.id
-    db.commit()  # visible to others before the slow commands start
-    outcome = relayer.execute(db, job_id)
-    log.info("job %s: %s", job_id, outcome)
-    return True
 
 
 def step_sync_milestones(db: Session) -> None:
@@ -104,22 +86,72 @@ def step_sync_milestones(db: Session) -> None:
             log.exception("tender %s: milestone sync failed", tender.id)
 
 
+_last_bid_sync: dict[int, float] = {}
+
+
+def step_sync_midnight_bids(db: Session) -> None:
+    """Midnight mode: keep the bid list on the tender page in step with the ledger."""
+    if not settings.midnight_mode:
+        return
+    now = time.monotonic()
+    interval = max(settings.midnight_sync_interval_seconds, settings.worker_interval_seconds)
+    tenders = db.scalars(
+        select(Tender).where(
+            Tender.status.in_(("open", "reveal")), Tender.midnight_contract.is_not(None)
+        )
+    ).all()
+    for tender in tenders:
+        if now - _last_bid_sync.get(tender.id, -1e9) < interval:
+            continue
+        _last_bid_sync[tender.id] = now
+        try:
+            actions = midnight_sync.sync_tender(db, tender)
+            if actions:
+                log.info("tender %s: midnight bids %s", tender.id, ", ".join(actions))
+        except midnight.MidnightReadError as exc:
+            db.rollback()
+            log.warning("tender %s: could not read Midnight: %s", tender.id, exc)
+
+
+def step_auto_open(db: Session) -> None:
+    """Start / collect one-click "Open bidding" runs (open-tender.mjs). Never blocks the loop."""
+    auto_open.step(db)
+
+
+STEPS = (
+    step_auto_open,
+    step_open_to_reveal,
+    step_sync_midnight_bids,
+    step_create_jobs,
+    step_run_jobs,
+    step_sync_milestones,
+)
+
+
+def run_once() -> None:
+    """One pass of every step. Each step has its own session, so one failure cannot block the rest."""
+    for step in STEPS:
+        with SessionLocal() as db:
+            try:
+                step(db)
+            except Exception:
+                db.rollback()
+                log.exception("worker step %s failed", step.__name__)
+
+
 def main() -> None:
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
-    log.info("worker started (every %s seconds)", settings.worker_interval_seconds)
+    log.info(
+        "worker started (every %s seconds, winner source: %s)",
+        settings.worker_interval_seconds,
+        settings.winner_source,
+    )
     with SessionLocal() as db:
         recover_interrupted(db)
+        auto_open.recover_interrupted(db)
     try:
         while True:
-            try:
-                with SessionLocal() as db:
-                    step_open_to_reveal(db)
-                    step_create_jobs(db)
-                    while step_run_next_job(db):
-                        pass
-                    step_sync_milestones(db)
-            except Exception:
-                log.exception("worker loop error")
+            run_once()
             time.sleep(settings.worker_interval_seconds)
     except KeyboardInterrupt:
         log.info("worker stopped")

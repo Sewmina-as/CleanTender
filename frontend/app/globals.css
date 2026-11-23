@@ -144,3 +144,42 @@ h2{font-size:clamp(1.7rem,3vw,2.3rem);line-height:1.22;margin:.4rem 0 1rem}
 .pill2.released{background:#dff5e3;color:#1c6b32}
 code{font-size:.85em;background:rgba(46,42,92,.06);padding:1px 6px;border-radius:5px}
 .sm{font-size:.78rem}
+
+/* ---- shared site header & page shell (every page) ---- */
+.nav-bar.solid{background:rgba(255,255,255,.92);backdrop-filter:blur(14px);box-shadow:0 1px 0 rgba(46,42,92,.08)}
+.nav-bar.solid .nav{padding-top:14px;padding-bottom:14px}
+.nav ul a.active{color:var(--o2)}
+.nav ul a.active::after{transform:scaleX(1)}
+.nav-actions{display:flex;align-items:center;gap:14px}
+.nav-signin{font-size:.82rem;font-weight:700;padding:6px 4px}
+.nav-signin:hover{color:var(--o2)}
+.page{padding-top:118px;padding-bottom:88px}
+.page-narrow{max-width:580px}
+.page-head{margin-bottom:28px}
+.page-head .crumb{display:inline-flex;align-items:center;gap:6px;font-size:.8rem;font-weight:700;color:var(--muted)}
+.page-head .crumb:hover{color:var(--o2)}
+.page-head h1{margin:10px 0 6px;font-family:var(--disp);font-weight:500;font-size:clamp(1.9rem,3.4vw,2.6rem);line-height:1.15}
+.page-head p{color:var(--muted);max-width:640px;margin:0}
+.page-head-row{display:flex;justify-content:space-between;align-items:flex-end;gap:16px;flex-wrap:wrap}
+.panel{background:#fff;border-radius:16px;box-shadow:var(--shadow);padding:28px 32px;margin-top:32px;border:1.5px solid rgba(255,127,30,.22)}
+.panel-head{display:flex;justify-content:space-between;align-items:center;gap:12px;flex-wrap:wrap}
+.panel-head h2{margin:6px 0 0;font-size:1.35rem}
+.callout{padding:12px 16px;border-radius:10px;font-size:.84rem;margin-top:14px}
+.callout.ok{background:rgba(74,222,128,.14);color:#166534}
+.callout.info{background:rgba(255,176,58,.14);color:#7a4a00}
+.cmd{display:block;white-space:pre-wrap;word-break:break-all;background:var(--ink);color:#fff;padding:12px 14px;border-radius:10px;font-size:.8rem;margin-top:8px}
+.btn-plain{background:none;border:0;cursor:pointer;color:var(--o2);font-weight:700;font-size:.78rem;padding:0}
+button.btn{border:0;cursor:pointer}
+button.btn:disabled{opacity:.6;cursor:default;transform:none}
+@media(max-width:860px){.nav-actions{margin-left:auto}.panel{padding:22px 20px}}
+.nav-signin,.nav-actions .btn{white-space:nowrap}
+@media(max-width:860px){.nav{gap:16px}}
+@media(max-width:520px){.logo{font-size:1.2rem}.logo-mark{width:20px;height:20px}.nav-actions{gap:10px}.nav-actions .btn{padding:9px 14px}}
+.tabs{display:inline-flex;gap:4px;padding:4px;border-radius:99px;background:rgba(46,42,92,.06);margin-top:4px}
+.tabs button{border:0;background:none;cursor:pointer;padding:8px 18px;border-radius:99px;font:inherit;font-size:.8rem;font-weight:700;color:var(--muted)}
+.tabs button.on{background:#fff;color:var(--ink);box-shadow:0 2px 8px rgba(46,42,92,.12)}
+.tabs button span{margin-left:6px;font-size:.7rem;padding:1px 7px;border-radius:99px;background:rgba(255,127,30,.14);color:var(--o2)}
+.empty{margin-top:28px;padding:36px;border-radius:16px;border:1.5px dashed rgba(46,42,92,.18);text-align:center;color:var(--muted);display:grid;gap:14px;justify-items:center}
+.empty p{margin:0}
+.menu-link{display:block;font-size:.82rem;font-weight:700;padding:6px 0 10px;margin-bottom:8px;border-bottom:1px solid rgba(46,42,92,.08)}
+.menu-link:hover{color:var(--o2)}

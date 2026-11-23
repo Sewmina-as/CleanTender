@@ -1,51 +1,64 @@
+// Lock a tender's budget in the Cardano escrow, with that tender's own milestones.
+//
+//   node lock.mjs <tender_id> [api_url]
+//
+// Reads the budget and milestone amounts from the backend, so the escrow always matches the tender
+// (the old version always locked 10 ADA as 2 + 3 + 5). Prints the transaction hash to paste into
+// "Open bidding" — or let open-tender.mjs do everything in one go.
+import { MeshTxBuilder } from "@meshsdk/core";
+import { pathToFileURL } from "node:url";
 import {
-  MeshWallet, BlockfrostProvider, MeshTxBuilder,
-  serializePlutusScript, deserializeAddress, mConStr0, mConStr1,
-} from "@meshsdk/core";
-import { applyParamsToScript } from "@meshsdk/core-csl";
-import { readFileSync } from "fs";
+  HEX56, ada, buildDatum, escrowScript, fetchTender, keyHashOf, provider, walletFrom,
+} from "./escrow-common.mjs";
 
-const provider = new BlockfrostProvider(process.env.BLOCKFROST_KEY);
-const words = JSON.parse(readFileSync("wallet.json", "utf8"));
-const wallet = new MeshWallet({
-  networkId: 0,
-  fetcher: provider,
-  submitter: provider,
-  key: { type: "mnemonic", words },
-});
+const MIN_OUTPUT = 1_000_000n; // Cardano rejects outputs below ~1 ADA, so every milestone must be at least that
 
-// Load the compiled validator from the Aiken blueprint
-const blueprint = JSON.parse(readFileSync("../escrow/plutus.json", "utf8"));
-const validator =
-  blueprint.validators.find((v) => v.title.endsWith(".spend")) ??
-  blueprint.validators[0];
-const script = {
-  code: applyParamsToScript(validator.compiledCode, []),
-  version: "V3",
-};
-const scriptAddress = serializePlutusScript(script, undefined, 0).address;
-console.log("Escrow script address:", scriptAddress);
+export async function lockTender(tender) {
+  const milestones = [...(tender.milestones ?? [])]
+    .sort((a, b) => a.position - b.position)
+    .map((m) => BigInt(m.amount_lovelace));
+  if (milestones.length === 0) throw new Error(`Tender ${tender.id} has no milestones.`);
+  const total = milestones.reduce((s, m) => s + m, 0n);
+  if (total !== BigInt(tender.budget_lovelace)) {
+    throw new Error("The milestones do not add up to the tender budget.");
+  }
+  const tooSmall = milestones.findIndex((m) => m < MIN_OUTPUT);
+  if (tooSmall !== -1) {
+    throw new Error(`Milestone ${tooSmall + 1} is below 1 ADA; Cardano cannot pay out such a small amount.`);
+  }
 
-// Datum: buyer, auditor, vendor (None for now), milestones, paid
-const myAddress = await wallet.getChangeAddress();
-const myHash = deserializeAddress(myAddress).pubKeyHash;
-const datum = mConStr0([
-  myHash,                       // buyer
-  myHash,                       // auditor (same key for this first test)
-  mConStr1([]),                 // vendor = None
-  [2000000, 3000000, 5000000],  // milestones in lovelace (2 + 3 + 5 = 10 ADA)
-  0,                            // paid = 0
-]);
+  const prov = provider();
+  const wallet = walletFrom("wallet.json", prov);
+  const buyer = await keyHashOf(wallet);
+  if (tender.buyer_key_hash && tender.buyer_key_hash.toLowerCase() !== buyer) {
+    throw new Error(
+      `wallet.json is not this tender's buyer (tender says ${tender.buyer_key_hash.slice(0, 10)}…).`,
+    );
+  }
+  // The auditor co-signs every release. Default: the buyer's own key (as in the first tests).
+  const auditor = HEX56.test(tender.auditor_key_hash ?? "") ? tender.auditor_key_hash.toLowerCase() : buyer;
 
-const utxos = await wallet.getUtxos();
-const txBuilder = new MeshTxBuilder({ fetcher: provider, submitter: provider });
-const unsigned = await txBuilder
-  .txOut(scriptAddress, [{ unit: "lovelace", quantity: "10000000" }])
-  .txOutInlineDatumValue(datum)
-  .changeAddress(myAddress)
-  .selectUtxosFrom(utxos)
-  .complete();
+  const { address } = escrowScript();
+  const datum = buildDatum({ buyer, auditor, vendor: null, milestones, paid: 0 });
+  const unsigned = await new MeshTxBuilder({ fetcher: prov, submitter: prov })
+    .txOut(address, [{ unit: "lovelace", quantity: total.toString() }])
+    .txOutInlineDatumValue(datum)
+    .changeAddress(await wallet.getChangeAddress())
+    .selectUtxosFrom(await wallet.getUtxos())
+    .complete();
+  const txHash = await wallet.submitTx(await wallet.signTx(unsigned));
+  return { txHash, total, milestones, auditor, buyer };
+}
 
-const signed = await wallet.signTx(unsigned);
-const hash = await wallet.submitTx(signed);
-console.log("Locked 10 test ADA in escrow. Transaction hash:", hash);
+if (import.meta.url === pathToFileURL(process.argv[1]).href) {
+  const id = process.argv[2];
+  if (!id) {
+    console.error("Usage: node lock.mjs <tender_id> [api_url]");
+    process.exit(1);
+  }
+  const tender = await fetchTender(id, process.argv[3]);
+  const r = await lockTender(tender);
+  console.log(`Locked ${ada(r.total)} ADA for tender ${id} in ${r.milestones.length} milestones: ${r.milestones.map(ada).join(" + ")} ADA`);
+  if (r.auditor === r.buyer) console.log("Auditor = buyer (no auditor key on the tender).");
+  console.log("Locked tender budget in escrow. Transaction hash:", r.txHash);
+}

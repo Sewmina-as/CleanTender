@@ -1,9 +1,14 @@
-// Loads only the Blockfrost key from backend/.env (or a local .env), so the key lives in one place.
+// Loads the few settings the scripts need from backend/.env (or a local .env), so keys live in one place.
 // Values already set in the terminal always win. Nothing else from those files is read.
 import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
-const WANTED = ["BLOCKFROST_KEY", "BLOCKFROST_PROJECT_ID"];
+const WANTED = [
+  "BLOCKFROST_KEY", "BLOCKFROST_PROJECT_ID",
+  "ADMIN_API_KEY",            // open-tender.mjs publishes the tender through the API with it
+  "API_URL",                  // defaults to http://localhost:8000
+  "MIDNIGHT_DEPLOY_COMMAND",  // how open-tender.mjs runs deploy-tender.ts (see that file)
+];
 
 for (const rel of ["../../backend/.env", "./.env"]) {
   const file = fileURLToPath(new URL(rel, import.meta.url));

@@ -3,7 +3,6 @@ import { Nunito, Fraunces } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/lib/authContext";
 import { WalletProvider } from "@/lib/walletContext";
-import WalletModal from "./components/WalletModal";
 
 const body = Nunito({ subsets: ["latin"], weight: ["400", "600", "700", "800"] });
 const display = Fraunces({ subsets: ["latin"], variable: "--font-display", axes: ["opsz"] });
@@ -20,7 +19,6 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <AuthProvider>
           <WalletProvider>
             {children}
-            <WalletModal />
           </WalletProvider>
         </AuthProvider>
       </body>

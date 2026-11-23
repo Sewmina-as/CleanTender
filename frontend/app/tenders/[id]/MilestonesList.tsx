@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import { approveMilestone, releaseMilestone, type Milestone } from "@/lib/api";
+import { useAuth } from "@/lib/authContext";
+import { canManageTender } from "@/lib/permissions";
 
 const HEX64 = /^[0-9a-fA-F]{64}$/;
 const ada = (n: number) => (n / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 });
@@ -23,13 +25,18 @@ export default function MilestonesList({
   initialMilestones,
   tenderStatus,
   budgetLovelace,
+  creatorId,
+  demoMode = false,
 }: {
   tenderId: number;
   initialMilestones: Milestone[];
   tenderStatus: string;
   budgetLovelace: number;
+  creatorId?: number | null;
+  demoMode?: boolean;
 }) {
   const router = useRouter();
+  const { user } = useAuth();
   const [milestones, setMilestones] = useState(initialMilestones);
   const [actionLoading, setActionLoading] = useState<number | null>(null);
   const [releaseTxInputs, setReleaseTxInputs] = useState<Record<number, string>>({});
@@ -41,6 +48,8 @@ export default function MilestonesList({
     .reduce((sum, m) => sum + m.amount_lovelace, 0);
   const percentReleased = budgetLovelace > 0 ? Math.round((releasedLovelace / budgetLovelace) * 100) : 0;
   const isAwarded = tenderStatus === "awarded";
+  // Only the tender's buyer (or an admin) sees approve / release; everyone else gets a read-only view.
+  const canManage = isAwarded && canManageTender(user, creatorId);
   const isCompleted = tenderStatus === "completed" || (milestones.length > 0 && milestones.every((m) => m.status === "released"));
 
   async function handleApprove(position: number) {
@@ -148,7 +157,7 @@ export default function MilestonesList({
                     {m.status === "released" ? "✔ Released" : m.status === "approved" ? "⏳ Approved" : "Pending"}
                   </span>
 
-                  {isAwarded && m.status === "pending" && (
+                  {canManage && m.status === "pending" && (
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -166,7 +175,7 @@ export default function MilestonesList({
                     </button>
                   )}
 
-                  {isAwarded && m.status === "approved" && (
+                  {canManage && m.status === "approved" && (
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -198,27 +207,28 @@ export default function MilestonesList({
                 </div>
               )}
 
-              {isAwarded && m.status === "approved" && openReleaseForm === m.position && (
+              {canManage && m.status === "approved" && openReleaseForm === m.position && (
                 <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px dashed rgba(46,42,92,.15)" }}>
-                  <label className="field" style={{ fontSize: ".82rem" }}>
+                  <div className="field" style={{ fontSize: ".82rem" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-                      <b>Cardano Payout Transaction Hash (64-hex)</b>
-                      <button
+                      <label htmlFor={`release-tx-${m.position}`}><b>Cardano Payout Transaction Hash (64-hex)</b></label>
+                      {demoMode && <button
                         type="button"
                         onClick={() => fillDemoTx(m.position)}
                         className="link sm"
                         style={{ background: "none", border: 0, cursor: "pointer", color: "var(--o2)" }}
                       >
-                        🎲 Test Tx Hash
-                      </button>
+                        🎲 Demo tx hash
+                      </button>}
                     </div>
                     <input
+                      id={`release-tx-${m.position}`}
                       value={releaseTxInputs[m.position] || ""}
                       onChange={(e) => setReleaseTxInputs({ ...releaseTxInputs, [m.position]: e.target.value })}
                       placeholder="e.g. 9b72...4a10"
                       spellCheck={false}
                     />
-                  </label>
+                  </div>
                   <button
                     type="button"
                     className="btn btn-sm"

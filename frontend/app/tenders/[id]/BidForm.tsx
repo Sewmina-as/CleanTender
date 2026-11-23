@@ -1,93 +1,64 @@
 "use client";
 import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { submitBid } from "@/lib/api";
+import { API_URL } from "@/lib/api";
 import { useAuth } from "@/lib/authContext";
-import { useWallet } from "@/lib/walletContext";
-
-function generateKey(): string {
-  if (typeof window === "undefined" || !window.crypto) {
-    return Math.random().toString(16).substring(2) + Math.random().toString(16).substring(2);
-  }
-  const bytes = new Uint8Array(32);
-  window.crypto.getRandomValues(bytes);
-  return Array.from(bytes)
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
-async function computeCommitment(key: string, amount: string): Promise<string> {
-  if (!key || !amount) return "";
-  try {
-    const enc = new TextEncoder();
-    const data = enc.encode(`cleantender:bid:${key}:${amount}`);
-    const hash = await window.crypto.subtle.digest("SHA-256", data);
-    return Array.from(new Uint8Array(hash))
-      .map((b) => b.toString(16).padStart(2, "0"))
-      .join("");
-  } catch {
-    return "";
-  }
-}
+import {
+  adaToLovelace,
+  bidderKeyFor,
+  commitmentFor,
+  downloadReceipt,
+  loadReceipt,
+  postJson,
+  randomSecret,
+  saveReceipt,
+  type BidReceipt,
+} from "./bidReceipt";
 
 export default function BidForm({ tenderId }: { tenderId: number }) {
   const router = useRouter();
   const { user } = useAuth();
-  const { isConnected, address } = useWallet();
-  const [bidderKey, setBidderKey] = useState("");
   const [bidAda, setBidAda] = useState("");
-  const [commitment, setCommitment] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
-  const [success, setSuccess] = useState(false);
+  const [receipt, setReceipt] = useState<BidReceipt | null>(null);
+  const [stored, setStored] = useState(true);
 
-  // Auto-generate anonymous vendor key immediately on mount so no manual typing is needed
+  // A vendor who already bid from this browser sees their receipt instead of a second form.
   useEffect(() => {
-    if (!bidderKey) {
-      setBidderKey(generateKey());
-    }
-  }, [bidderKey]);
-
-  useEffect(() => {
-    let cancel = false;
-    computeCommitment(bidderKey.trim(), bidAda.trim()).then((h) => {
-      if (!cancel) setCommitment(h);
-    });
-    return () => {
-      cancel = true;
-    };
-  }, [bidderKey, bidAda]);
-
-  function onGenerateKey() {
-    const k = generateKey();
-    setBidderKey(k);
-    setError("");
-  }
+    setReceipt(loadReceipt(tenderId));
+  }, [tenderId]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
-    setSuccess(false);
 
-    const key = bidderKey.trim();
-    const adaNum = parseFloat(bidAda.trim());
-
-    if (!key || key.length < 16) {
-      return setError("Please provide or generate an anonymous vendor key (at least 16 hex characters).");
-    }
-    if (isNaN(adaNum) || adaNum <= 0) {
-      return setError("Please enter a valid bid amount greater than 0 ADA.");
-    }
+    const amountAda = bidAda.trim();
+    const lovelace = adaToLovelace(amountAda);
+    if (lovelace === null) return setError("Please enter a valid bid amount greater than 0 ADA.");
+    if (!window.crypto?.subtle) return setError("This browser cannot seal bids (Web Crypto is unavailable). Use HTTPS or localhost.");
 
     setSubmitting(true);
     try {
-      const lovelace = Math.round(adaNum * 1_000_000);
-      await submitBid(tenderId, {
-        bidder_key: key,
-        commitment: commitment || undefined,
-        bid_amount: lovelace,
-      });
-      setSuccess(true);
+      const secret = randomSecret();
+      const bidderKey = await bidderKeyFor(secret);
+      const commitment = await commitmentFor(secret, lovelace);
+
+      // Only public values are sent. The price and the secret stay in this browser.
+      await postJson(`${API_URL}/tenders/${tenderId}/bids`, { bidder_key: bidderKey, commitment });
+
+      const r: BidReceipt = {
+        version: 2,
+        tenderId,
+        secret,
+        bidderKey,
+        commitment,
+        amountLovelace: lovelace,
+        amountAda,
+        placedAt: new Date().toISOString(),
+      };
+      setStored(saveReceipt(r));
+      setReceipt(r);
       setBidAda("");
       router.refresh();
     } catch (err) {
@@ -98,17 +69,19 @@ export default function BidForm({ tenderId }: { tenderId: number }) {
   }
 
   return (
-    <section className="block card" style={{ padding: "28px 32px", marginTop: 36, border: "1.5px solid rgba(255,127,30,.25)" }}>
-      <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", flexWrap: "wrap", gap: 12 }}>
+    <section className="panel">
+      <div className="panel-head">
         <div>
-          <span className="pill" style={{ marginBottom: 6 }}>Midnight ZK-Shielded</span>
-          <h2 style={{ margin: "4px 0" }}>Submit Sealed Bid</h2>
+          <span className="pill">Sealed bid</span>
+          <h2>Submit Sealed Bid</h2>
         </div>
         <span className="pill2 approved">Status: Bidding Open</span>
       </div>
 
       <p className="muted sm" style={{ maxWidth: 640, marginTop: 8 }}>
-        Your bid price remains completely confidential on Midnight using zero-knowledge proofs. Only the cryptographic commitment is recorded; prices are sealed until the bidding deadline passes.
+        Your price is sealed in this browser with a random secret. Only an anonymous key and a commitment
+        are sent. After bidding closes you reveal the price with the same secret, and it is checked against
+        the commitment.
       </p>
 
       {user && user.role === "vendor" && (
@@ -117,97 +90,54 @@ export default function BidForm({ tenderId }: { tenderId: number }) {
         </div>
       )}
 
-      {user && user.role !== "vendor" && user.role !== "admin" && (
-        <div style={{ background: "rgba(255,176,58,.15)", border: "1px solid var(--o1)", padding: "10px 14px", borderRadius: 8, marginTop: 12, fontSize: ".8rem" }}>
-          ℹ You are currently signed in as a <b>{user.role}</b>. Submitting sealed bids is typically performed by registered <b>Vendors</b>.
+
+      {!user || (user.role !== "vendor" && user.role !== "admin") ? (
+        <div className="callout info">
+          {user ? (
+            <>You are signed in as a <b>{user.role}</b>. Only vendors can bid.</>
+          ) : (
+            <>
+              <a className="link" href="/login">Sign in</a> or <a className="link" href="/register">register</a> as a
+              vendor to place a bid. Your bid stays anonymous: the account is not linked to it.
+            </>
+          )}
         </div>
+      ) : receipt ? (
+        <div className="callout ok" style={{ padding: "16px 18px" }}>
+          <p style={{ fontWeight: 700, color: "#166534", margin: 0 }}>✔ Your sealed bid is recorded.</p>
+          <p className="sm" style={{ margin: "8px 0" }}>
+            Sealed price: <b>{receipt.amountAda} ADA</b> · Anonymous key <code>{receipt.bidderKey.slice(0, 12)}…</code>
+          </p>
+          <p className="sm" style={{ margin: "8px 0" }}>
+            <b>Download your bid receipt now.</b> It holds the secret you need to reveal this bid. Without it
+            the bid cannot be revealed and cannot win.
+            {!stored && " This browser could not save it, so the download is your only copy."}
+          </p>
+          <button className="btn" type="button" onClick={() => downloadReceipt(receipt)} >
+            ⬇ Download bid receipt
+          </button>
+        </div>
+      ) : (
+        <form onSubmit={handleSubmit} className="form" style={{ marginTop: 20 }} noValidate>
+          <label className="field">
+            <span>Bid Amount (ADA)</span>
+            <input
+              type="number"
+              step="any"
+              value={bidAda}
+              onChange={(e) => setBidAda(e.target.value)}
+              placeholder="e.g. 50000"
+              inputMode="decimal"
+            />
+          </label>
+
+          {error && <p role="alert" className="err">{error}</p>}
+
+          <button className="btn" type="submit" disabled={submitting} style={{ justifySelf: "start" }}>
+            {submitting ? "Sealing & Submitting…" : "Seal & Submit Bid"}
+          </button>
+        </form>
       )}
-
-      {success && (
-        <div style={{ background: "rgba(74,222,128,.15)", color: "#166534", padding: "12px 16px", borderRadius: 8, marginTop: 16, fontWeight: 600 }}>
-          ✔ Sealed bid committed successfully! Your bid is now anonymously indexed on-chain.
-        </div>
-      )}
-
-      <form onSubmit={handleSubmit} className="form" style={{ marginTop: 20 }} noValidate>
-        <label className="field">
-          <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-            <span>Anonymous Vendor Key (Public Key / Hex)</span>
-            <div style={{ display: "flex", gap: 12 }}>
-              {isConnected && address && (
-                <button
-                  type="button"
-                  onClick={() => {
-                    // Derive a deterministic 64-hex anonymous vendor key from their wallet address
-                    setBidderKey(generateKey());
-                    setError("");
-                  }}
-                  className="link sm"
-                  style={{ background: "none", border: 0, cursor: "pointer", color: "var(--o2)" }}
-                >
-                  🔑 Use Wallet
-                </button>
-              )}
-              <button
-                type="button"
-                onClick={onGenerateKey}
-                className="link sm"
-                style={{ background: "none", border: 0, cursor: "pointer", color: "var(--o2)" }}
-              >
-                🎲 Generate key
-              </button>
-            </div>
-          </div>
-          <input
-            value={bidderKey}
-            onChange={(e) => setBidderKey(e.target.value)}
-            placeholder="e.g. 1bcc78a54d78f27cfd41ce102d41970f..."
-            spellCheck={false}
-            autoComplete="off"
-          />
-        </label>
-
-        <label className="field">
-          <span>Bid Amount (ADA)</span>
-          <input
-            type="number"
-            step="any"
-            value={bidAda}
-            onChange={(e) => setBidAda(e.target.value)}
-            placeholder="e.g. 50000"
-            inputMode="decimal"
-          />
-        </label>
-
-        {commitment && (
-          <div style={{ background: "rgba(46,42,92,.04)", padding: "12px 16px", borderRadius: 8, fontSize: ".82rem" }}>
-            <div style={{ display: "flex", alignItems: "center", gap: 8, marginBottom: 4 }}>
-              <span>🔒</span>
-              <b>ZK Commitment (Poseidon/SHA-256 Hash):</b>
-            </div>
-            <code style={{ wordBreak: "break-all", display: "block" }}>{commitment}</code>
-            <small className="muted" style={{ display: "block", marginTop: 4 }}>
-              This commitment cryptographically binds your bid without leaking the actual amount.
-            </small>
-          </div>
-        )}
-
-        <div style={{ display: "grid", gap: 6, fontSize: ".82rem", color: "var(--muted)", margin: "4px 0" }}>
-          <div>✔ ZK Compliance proof: Self-sovereign eligibility verified</div>
-          <div>✔ Conflict-of-interest exclusion: Verified with private proof</div>
-        </div>
-
-        {error && <p role="alert" className="err">{error}</p>}
-
-        <button
-          className="btn"
-          type="submit"
-          disabled={submitting}
-          style={{ border: 0, cursor: "pointer", justifySelf: "start" }}
-        >
-          {submitting ? "Sealing & Submitting…" : "Seal & Submit Bid"}
-        </button>
-      </form>
     </section>
   );
 }

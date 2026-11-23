@@ -6,6 +6,10 @@ from datetime import UTC, datetime
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+import re
+import secrets
+
+from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.models.milestone import Milestone
 from app.models.tender import Tender
@@ -66,32 +70,53 @@ def _set_plan(db: Session, tender: Tender, plan: list[MilestoneIn]) -> None:
     db.expire(tender, ["milestones"])
 
 
-def create_tender(db: Session, data: TenderCreate) -> Tender:
-    import secrets
+_HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 
-    auto_publish = getattr(data, "auto_publish", True)
+
+def _chain_ref(value: str | None, name: str) -> tuple[str, bool]:
+    """A given id must be valid; a missing one becomes a placeholder only when that is allowed."""
+    value = (value or "").strip().lower()
+    if value:
+        if not _HEX64.match(value):
+            raise _bad(f"{name} must be 64 hex characters")
+        return value, False
+    if not settings.placeholders_allowed:
+        raise _bad(
+            f"{name} is required: deploy the tender contract on Midnight and lock the escrow on "
+            "Cardano first, then publish with both ids"
+        )
+    return secrets.token_hex(32), True
+
+
+def _open(db: Session, tender: Tender, escrow_tx: str | None, midnight_contract: str | None) -> None:
+    tender.escrow_tx, fake_escrow = _chain_ref(escrow_tx, "escrow_tx")
+    tender.midnight_contract, fake_contract = _chain_ref(midnight_contract, "midnight_contract")
+    transition(tender, "open")
+    record_event(
+        db,
+        chain="cardano",
+        event_type="tender_published",
+        tender_id=tender.id,
+        tx_hash=tender.escrow_tx,
+        payload={
+            "budget_lovelace": tender.budget_lovelace,
+            "midnight_contract": tender.midnight_contract,
+            "placeholder_escrow": fake_escrow,
+            "placeholder_contract": fake_contract,
+        },
+    )
+
+
+def create_tender(db: Session, data: TenderCreate, creator_id: int | None = None) -> Tender:
     tender_data = data.model_dump(exclude={"milestones", "auto_publish"})
-    tender = Tender(**tender_data)
+    tender = Tender(**tender_data, creator_id=creator_id)
     db.add(tender)
     db.flush()
     _set_plan(db, tender, data.milestones)
 
-    if auto_publish:
-        tender.escrow_tx = secrets.token_hex(32)
-        tender.midnight_contract = secrets.token_hex(32)
-        transition(tender, "open")
-        record_event(
-            db,
-            chain="cardano",
-            event_type="tender_published",
-            tender_id=tender.id,
-            tx_hash=tender.escrow_tx,
-            payload={
-                "budget_lovelace": tender.budget_lovelace,
-                "midnight_contract": tender.midnight_contract,
-                "auto_provisioned": True,
-            },
-        )
+    # With real chains the buyer must deploy first, so the tender starts as a draft.
+    if data.auto_publish and settings.placeholders_allowed:
+        _open(db, tender, None, None)
 
     db.commit()
     db.refresh(tender)
@@ -126,37 +151,12 @@ def publish(
     escrow_tx: str | None = None,
     midnight_contract: str | None = None,
 ) -> Tender:
-    import secrets
-
     tender = get_tender(db, tender_id, lock=True)
     ensure_transition(tender, "open")  # draft -> open only
     amounts = [m.amount_lovelace for m in tender.milestones]
     if not amounts or sum(amounts) != tender.budget_lovelace:
         raise _bad("milestone amounts must add up to the tender budget before publishing")
-
-    tender.escrow_tx = (
-        escrow_tx
-        if (escrow_tx and len(escrow_tx) == 64)
-        else secrets.token_hex(32)
-    )
-    tender.midnight_contract = (
-        midnight_contract
-        if (midnight_contract and len(midnight_contract) == 64)
-        else secrets.token_hex(32)
-    )
-    transition(tender, "open")
-    record_event(
-        db,
-        chain="cardano",
-        event_type="tender_published",
-        tender_id=tender.id,
-        tx_hash=tender.escrow_tx,
-        payload={
-            "budget_lovelace": tender.budget_lovelace,
-            "midnight_contract": tender.midnight_contract,
-            "auto_provisioned": True,
-        },
-    )
+    _open(db, tender, escrow_tx, midnight_contract)
     db.commit()
     db.refresh(tender)
     return tender

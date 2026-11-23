@@ -1,8 +1,13 @@
-"""Read the sealed-bid winner from Midnight by running the existing reader script.
+"""Read a tender's sealed-bid contract from Midnight by running the reader script.
 
-We do not decode the Midnight ledger here. The reader's JSON contract:
-  {contractAddress, revealEnd, checkedAt, revealClosed, hasWinner, lowestBid, winnerPayout}
+We do not decode the Midnight ledger here. The reader (midnight-hello/scripts/read-winner.ts) writes:
+  {contractAddress, revealEnd, checkedAt, revealClosed, hasWinner, lowestBid, winnerPayout,
+   bids: [{bidderKey, commitment, revealedAmount, placedAt, revealedAt}]}
 Exit codes: 0 ok, 2 reveal window still open, 3 no bids were revealed.
+The JSON is written in every one of those cases, so read_state() can show bids at any time.
+
+RELAYER_READ_COMMAND example (run from the midnight-hello folder via RELAYER_READ_WORKDIR):
+  npx tsx scripts/read-winner.ts {contract} {out}
 """
 
 import json
@@ -34,6 +39,16 @@ class NoWinnerRevealed(Exception):
     """Reader exit code 3: no bids were revealed."""
 
 
+class MidnightBid(BaseModel):
+    """One public bid row from the ledger. Nothing secret."""
+
+    model_config = ConfigDict(populate_by_name=True, extra="ignore")
+
+    bidder_key: str = Field(alias="bidderKey", pattern=r"^[0-9a-fA-F]{64}$")
+    commitment: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+    revealed_amount: str | None = Field(default=None, alias="revealedAmount")
+
+
 class WinnerInfo(BaseModel):
     """Exactly the reader's JSON. Values are kept as the reader wrote them (strings)."""
 
@@ -46,9 +61,11 @@ class WinnerInfo(BaseModel):
     has_winner: bool = Field(alias="hasWinner")
     lowest_bid: str | None = Field(default=None, alias="lowestBid")
     winner_payout: str | None = Field(default=None, alias="winnerPayout")
+    bids: list[MidnightBid] = Field(default_factory=list)
 
     def to_reader_json(self) -> str:
-        return json.dumps(self.model_dump(by_alias=True), sort_keys=True)
+        """The winner file handed to relay.mjs (bids are not needed there)."""
+        return json.dumps(self.model_dump(by_alias=True, exclude={"bids"}), sort_keys=True)
 
 
 def _extract_json(text: str) -> dict[str, object] | None:
@@ -68,12 +85,23 @@ def _extract_json(text: str) -> dict[str, object] | None:
     return None
 
 
-def read_winner(contract_address: str) -> WinnerInfo:
-    """Run the reader for one contract. Raises the exceptions above instead of guessing."""
+def _workdir() -> str | None:
+    return settings.relayer_read_workdir or settings.relayer_workdir or None
+
+
+def _invoke(contract_address: str) -> tuple[int, dict[str, object] | None, str]:
+    """Run the reader once. Returns (exit code, parsed JSON or None, stderr tail)."""
     if not _HEX64.match(contract_address):
         raise MidnightReadError("contract address is not 64 hex characters")
-    workdir = settings.relayer_workdir or None
-    output_file = (
+    template = settings.relayer_read_command
+    if re.search(r"\bbash\s+-l?c\b", template) and "{contract}" not in template:
+        # `bash -c "cmd" extra` hands extra args to bash as $0/$1, never to the script.
+        raise MidnightReadError(
+            "RELAYER_READ_COMMAND uses bash -c, so put {contract} inside the quoted command, e.g. "
+            '\'wsl -d Ubuntu -- bash -lc "cd ~/midnight && npx tsx scripts/read-winner.ts {contract}"\''
+        )
+    workdir = _workdir()
+    legacy_file = (
         Path(workdir or ".") / settings.relayer_read_output_file
         if settings.relayer_read_output_file
         else None
@@ -81,37 +109,31 @@ def read_winner(contract_address: str) -> WinnerInfo:
     with tempfile.TemporaryDirectory(prefix="ct-read-") as tmp:
         out_path = os.path.join(tmp, "winner.json")
         try:
+            # {out} is appended when the template does not use it; read-winner.ts takes it as argv[3].
             argv = build_argv(
-                settings.relayer_read_command,
-                {"contract": contract_address, "out": out_path},
-                frozenset({"out"}),
+                settings.relayer_read_command, {"contract": contract_address, "out": out_path}
             )
         except CommandFailedToStart as exc:
             raise MidnightReadError(str(exc)) from exc
         # A stale file from an earlier run must never be mistaken for a fresh answer.
-        if output_file is not None and output_file.exists():
-            output_file.unlink()
+        if legacy_file is not None and legacy_file.exists():
+            legacy_file.unlink()
         try:
             result = run_command(argv, settings.relayer_command_timeout_seconds, workdir)
         except (CommandTimeout, CommandFailedToStart) as exc:
             raise MidnightReadError(str(exc)) from exc
-
-        if result.returncode == 2:
-            raise RevealWindowOpen()
-        if result.returncode == 3:
-            raise NoWinnerRevealed()
-        if result.returncode != 0:
-            raise MidnightReadError(
-                f"reader exited with code {result.returncode}: {result.stderr.strip()[-300:]}"
-            )
 
         data: dict[str, object] | None = None
         if os.path.exists(out_path):
             data = _extract_json(Path(out_path).read_text(encoding="utf-8"))
         if data is None:
             data = _extract_json(result.stdout)
-        if data is None and output_file is not None and output_file.exists():
-            data = _extract_json(output_file.read_text(encoding="utf-8"))
+        if data is None and legacy_file is not None and legacy_file.exists():
+            data = _extract_json(legacy_file.read_text(encoding="utf-8"))
+    return result.returncode, data, (result.stderr or result.stdout).strip()[-300:]
+
+
+def _parse(data: dict[str, object] | None, contract_address: str) -> WinnerInfo:
     if data is None:
         raise MidnightReadError("reader printed no JSON")
     try:
@@ -120,5 +142,26 @@ def read_winner(contract_address: str) -> WinnerInfo:
         raise MidnightReadError("reader JSON does not match the contract") from exc
     if info.contract_address.lower() != contract_address.lower():
         raise MidnightReadError("reader answered for a different contract")
+    return info
+
+
+def read_state(contract_address: str) -> WinnerInfo:
+    """Current public state, whether or not the reveal window has closed. Used to sync bids."""
+    code, data, tail = _invoke(contract_address)
+    if code not in (0, 2, 3):
+        raise MidnightReadError(f"reader exited with code {code}: {tail}")
+    return _parse(data, contract_address)
+
+
+def read_winner(contract_address: str) -> WinnerInfo:
+    """Final result. Raises the exceptions above instead of guessing."""
+    code, data, tail = _invoke(contract_address)
+    if code == 2:
+        raise RevealWindowOpen()
+    if code == 3:
+        raise NoWinnerRevealed()
+    if code != 0:
+        raise MidnightReadError(f"reader exited with code {code}: {tail}")
+    info = _parse(data, contract_address)
     logger.info("midnight read: revealClosed=%s hasWinner=%s", info.reveal_closed, info.has_winner)
     return info

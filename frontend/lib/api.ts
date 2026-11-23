@@ -15,6 +15,7 @@ export type Tender = {
   midnight_contract?: string | null;
   winner_payout_key?: string | null;
   winning_bid?: number | null;
+  creator_id?: number | null;
 };
 
 export type Milestone = {
@@ -70,7 +71,8 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const listTenders = () => request<Tender[]>("/tenders");
+export const listTenders = (filters: { creatorId?: number } = {}) =>
+  request<Tender[]>(filters.creatorId ? `/tenders?creator_id=${filters.creatorId}&limit=200` : "/tenders?limit=200");
 export const getTender = (id: number) => request<Tender>(`/tenders/${id}`);
 export const listMilestones = (id: number) => request<Milestone[]>(`/tenders/${id}/milestones`);
 export const listBids = (id: number) => request<Bid[]>(`/tenders/${id}/bids`);

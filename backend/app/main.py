@@ -45,6 +45,16 @@ def health() -> dict[str, str]:
     return {"status": "ok", "service": "cleantender-api"}
 
 
+@app.get("/config/chain")
+def chain_config() -> dict[str, object]:
+    """Tells the frontend where sealed bids live, so it shows the right forms."""
+    return {
+        "winner_source": "midnight" if settings.midnight_mode else "database",
+        "placeholders_allowed": settings.placeholders_allowed,
+        "auto_open": bool(settings.open_tender_command.strip()),
+    }
+
+
 @app.get("/ready")
 def ready() -> dict[str, str]:
     try:

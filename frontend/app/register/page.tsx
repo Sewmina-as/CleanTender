@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import PageHeader from "../components/PageHeader";
+import SiteHeader from "../components/SiteHeader";
 import { useAuth, type UserRole } from "@/lib/authContext";
 import { useWallet } from "@/lib/walletContext";
 
@@ -52,12 +54,10 @@ export default function RegisterPage() {
   }
 
   return (
-    <main className="container" style={{ paddingTop: 120, paddingBottom: 80, maxWidth: 560 }}>
-      <Link href="/" className="link">← Home</Link>
-      <h1 style={{ margin: "20px 0 8px" }}>Create CleanTender Account</h1>
-      <p className="muted" style={{ marginBottom: 28 }}>
-        Register as a Buyer (issuing tenders), Vendor (submitting confidential bids), or Public Auditor.
-      </p>
+    <>
+    <SiteHeader />
+    <main className="container page page-narrow">
+      <PageHeader title="Create CleanTender Account" intro="Register as a Buyer (issuing tenders), Vendor (submitting confidential bids), or Public Auditor." />
 
       <form onSubmit={onSubmit} className="form" noValidate>
         <label className="field">
@@ -133,5 +133,6 @@ export default function RegisterPage() {
         Already have an account? <Link href="/login" className="link sm">Sign in here</Link>
       </p>
     </main>
+    </>
   );
 }

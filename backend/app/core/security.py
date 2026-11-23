@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 import hashlib
 import hmac
+import logging
 import json
 import secrets
 from typing import Annotated, Literal
@@ -26,8 +27,12 @@ from app.models.user import User
 
 Role = Literal["admin", "buyer", "vendor", "auditor", "anonymous"]
 
-# Use a persistent or derived secret key for token signing
-JWT_SECRET = settings.admin_api_key or "cleantender-super-secret-jwt-signing-key-2026"
+# Never fall back to a secret written in the code: anyone could forge an admin token with it.
+JWT_SECRET = settings.jwt_secret or settings.admin_api_key or secrets.token_urlsafe(48)
+if not (settings.jwt_secret or settings.admin_api_key):
+    logging.getLogger(__name__).warning(
+        "JWT_SECRET is not set; using a random key, so logins end when the API restarts"
+    )
 ALGORITHM = "HS256"
 TOKEN_EXPIRY_DAYS = 30
 ITERATIONS = 100_000
@@ -168,6 +173,15 @@ def require_roles(*roles: Role):  # noqa: ANN201
         return principal
 
     return dependency
+
+
+def ensure_can_manage(principal: "Principal", creator_id: int | None) -> None:
+    """Admins manage every tender; a buyer manages the tenders they created."""
+    if principal.role == "admin":
+        return
+    if principal.role == "buyer" and (creator_id is None or creator_id == principal.user_id):
+        return
+    raise AppError(403, "forbidden", "Only the buyer who created this tender (or an admin) can do this")
 
 
 require_admin = require_roles("admin")

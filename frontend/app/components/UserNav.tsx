@@ -14,26 +14,8 @@ export default function UserNav() {
   const { user, logout } = useAuth();
   const [open, setOpen] = useState(false);
 
-  if (!user) {
-    return (
-      <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
-        <Link
-          href="/login"
-          className="link sm"
-          style={{ fontWeight: 700, padding: "6px 12px" }}
-        >
-          Sign in
-        </Link>
-        <Link
-          href="/register"
-          className="btn btn-sm btn-light"
-          style={{ marginTop: 0, padding: "8px 16px", fontSize: ".72rem" }}
-        >
-          Register
-        </Link>
-      </div>
-    );
-  }
+  // Signed-out visitors see Sign in / Register from AccountControls instead.
+  if (!user) return null;
 
   const badge = ROLE_BADGES[user.role] ?? ROLE_BADGES.buyer;
 
@@ -102,6 +84,11 @@ export default function UserNav() {
             )}
           </div>
 
+          {(user.role === "buyer" || user.role === "admin") && (
+            <Link href="/tenders?view=mine" className="menu-link" onClick={() => setOpen(false)}>
+              📋 My tenders
+            </Link>
+          )}
           <button
             type="button"
             className="link sm"

@@ -1,7 +1,6 @@
 "use client";
 import { useRef, useState } from "react";
-import UserNav from "./components/UserNav";
-import WalletButton from "./components/WalletButton";
+import SiteHeader from "./components/SiteHeader";
 import {
   motion, AnimatePresence, MotionConfig, useScroll, useSpring, useTransform,
   useMotionValueEvent, useAnimationControls, type MotionValue,
@@ -9,7 +8,7 @@ import {
 
 const ease = [0.22, 1, 0.36, 1] as const;
 const INK = "46,42,92", MUTED = "111,108,133", WHITE = "255,255,255";
-const nav = [["Home", "#top"], ["The problem", "#problem"], ["How it works", "#how"], ["Features", "#features"], ["Tenders", "/tenders"], ["Audit Portal", "/admin"]];
+const nav: [string, string][] = [["Home", "#top"], ["The problem", "#problem"], ["How it works", "#how"], ["Features", "#features"], ["Tenders", "/tenders"], ["Audit Portal", "/admin"]];
 const stack = ["Midnight", "Cardano", "Zero-knowledge proofs", "Smart-contract escrow", "Milestone payments", "Public audit trail"];
 const headline = ["Fair tenders.", "Sealed until", "the deadline."];
 const steps = [
@@ -145,16 +144,7 @@ export default function Home() {
     <MotionConfig reducedMotion="user">
       <motion.div className="progress" style={{ scaleX: progress }} />
       <div id="top" />
-      <div className={`nav-bar ${stuck ? "stuck" : ""}`}>
-        <nav className="nav container" aria-label="Main">
-          <a className="logo" href="#top"><span className="logo-mark" />CleanTender</a>
-          <ul>{nav.map(([n, h]) => <li key={n}><a href={h}>{n}</a></li>)}</ul>
-          <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-            <UserNav />
-            <WalletButton />
-          </div>
-        </nav>
-      </div>
+      <SiteHeader links={nav} stuck={stuck} />
 
       <header className="hero-wrap">
         <section className="hero container">

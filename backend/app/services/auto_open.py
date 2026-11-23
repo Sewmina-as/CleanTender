@@ -1,0 +1,181 @@
+"""One-click "Open bidding": the worker runs blockchain/scripts/open-tender.mjs for the buyer.
+
+That script deploys the tender's Midnight contract (Midnight mode), locks the budget in the
+Cardano escrow and publishes the tender through the API, so nobody types contract addresses or
+transaction hashes.
+
+Progress is kept as chain_events rows on the tender (no extra table):
+    open_requested -> open_started -> (tender becomes 'open')  or  open_failed {error}
+The script runs for minutes, so the worker starts it in the background and checks it each loop.
+
+Enable with OPEN_TENDER_COMMAND, e.g.  node open-tender.mjs {tender}
+(run in RELAYER_WORKDIR = blockchain/scripts).
+"""
+
+import logging
+import os
+import subprocess
+import tempfile
+from dataclasses import dataclass
+from datetime import UTC, datetime, timedelta
+
+from sqlalchemy import select
+from sqlalchemy.orm import Session
+
+from app.core.config import settings
+from app.core.errors import AppError, ConflictError
+from app.core.process import CommandFailedToStart, build_argv
+from app.models.chain_event import ChainEvent
+from app.models.tender import Tender
+from app.services.chain_events import record_event
+
+logger = logging.getLogger(__name__)
+
+REQUESTED, STARTED, FAILED = "open_requested", "open_started", "open_failed"
+EVENTS = (REQUESTED, STARTED, FAILED)
+MIN_LEAD = timedelta(minutes=10)  # open-tender.mjs refuses tighter deadlines
+
+
+def enabled() -> bool:
+    return bool(settings.open_tender_command.strip())
+
+
+@dataclass(frozen=True)
+class OpenState:
+    state: str  # idle | queued | running | failed | done
+    error: str | None = None
+    since: datetime | None = None
+
+
+def _latest(db: Session, tender_id: int) -> ChainEvent | None:
+    return db.scalars(
+        select(ChainEvent)
+        .where(ChainEvent.tender_id == tender_id, ChainEvent.event_type.in_(EVENTS))
+        .order_by(ChainEvent.observed_at.desc(), ChainEvent.id.desc())
+        .limit(1)
+    ).first()
+
+
+def state_of(db: Session, tender: Tender) -> OpenState:
+    if tender.status != "draft":
+        return OpenState("done")
+    ev = _latest(db, tender.id)
+    if ev is None:
+        return OpenState("idle")
+    if ev.event_type == FAILED:
+        return OpenState("failed", str(ev.payload.get("error") or "unknown error"), ev.observed_at)
+    return OpenState("queued" if ev.event_type == REQUESTED else "running", None, ev.observed_at)
+
+
+def request(db: Session, tender: Tender) -> OpenState:
+    """Buyer clicked "Open bidding automatically". Caller has checked ownership."""
+    if not enabled():
+        raise AppError(409, "auto_open_disabled", "Automatic opening is not set up (OPEN_TENDER_COMMAND).")
+    if tender.status != "draft":
+        raise ConflictError("illegal_transition", f"The tender is already {tender.status}.")
+    current = state_of(db, tender)
+    if current.state in ("queued", "running"):
+        return current
+    if tender.bidding_end - datetime.now(UTC) < MIN_LEAD:
+        raise AppError(
+            422,
+            "deadline_too_close",
+            "Bidding closes in under 10 minutes. Deploying and locking take a few minutes: "
+            "edit the deadlines first.",
+        )
+    record_event(db, chain="cardano", event_type=REQUESTED, tender_id=tender.id, tx_hash=None)
+    db.commit()
+    return state_of(db, tender)
+
+
+# ---------------------------------------------------------------- worker side
+
+@dataclass
+class _Run:
+    proc: subprocess.Popen
+    log_path: str
+    started: datetime
+
+
+_running: dict[int, _Run] = {}
+
+
+def _fail(db: Session, tender_id: int, error: str) -> None:
+    record_event(
+        db, chain="cardano", event_type=FAILED, tender_id=tender_id, tx_hash=None,
+        payload={"error": error[-600:]},
+    )
+    db.commit()
+    logger.warning("tender %s: automatic opening failed: %s", tender_id, error[-200:])
+
+
+def _tail(path: str) -> str:
+    try:
+        with open(path, encoding="utf-8", errors="replace") as fh:
+            lines = [ln.rstrip() for ln in fh if ln.strip() and "ExperimentalWarning" not in ln
+                     and "--trace-warnings" not in ln]
+        return "\n".join(lines[-8:])
+    except OSError:
+        return ""
+
+
+def recover_interrupted(db: Session) -> None:
+    """At worker start: a run that was 'started' is gone. It may have locked funds, so say so."""
+    for tender in db.scalars(select(Tender).where(Tender.status == "draft")).all():
+        if state_of(db, tender).state == "running":
+            _fail(db, tender.id, "The worker restarted while opening this tender. Check the run output: "
+                  "if the escrow was locked, finish with  node open-tender.mjs <id> --contract <addr>  "
+                  "or enter the ids by hand.")
+
+
+def step(db: Session) -> None:
+    """Start queued requests and collect finished runs. Never blocks."""
+    if not enabled():
+        return
+    # 1. finished runs
+    for tender_id, run in list(_running.items()):
+        code = run.proc.poll()
+        timed_out = code is None and datetime.now(UTC) - run.started > timedelta(
+            seconds=settings.open_tender_timeout_seconds
+        )
+        if code is None and not timed_out:
+            continue
+        if timed_out:
+            run.proc.kill()
+        del _running[tender_id]
+        tender = db.get(Tender, tender_id, populate_existing=True)
+        output = _tail(run.log_path)
+        try:
+            os.unlink(run.log_path)
+        except OSError:
+            pass
+        if tender is not None and tender.status == "open":
+            logger.info("tender %s opened automatically", tender_id)
+            continue
+        reason = "timed out" if timed_out else f"exited with code {code}"
+        _fail(db, tender_id, f"open-tender {reason}.\n{output}")
+
+    # 2. new requests
+    for tender in db.scalars(select(Tender).where(Tender.status == "draft")).all():
+        if tender.id in _running or state_of(db, tender).state != "queued":
+            continue
+        try:
+            argv = build_argv(settings.open_tender_command, {"tender": str(tender.id)})
+        except CommandFailedToStart as exc:
+            _fail(db, tender.id, str(exc))
+            continue
+        fd, log_path = tempfile.mkstemp(prefix=f"ct-open-{tender.id}-", suffix=".log")
+        try:
+            proc = subprocess.Popen(  # noqa: S603  (argument list, no shell)
+                argv, stdout=fd, stderr=subprocess.STDOUT,
+                cwd=settings.relayer_workdir or None, shell=False,
+            )
+        except OSError as exc:
+            os.close(fd)
+            _fail(db, tender.id, f"could not start the command: {type(exc).__name__}")
+            continue
+        os.close(fd)
+        _running[tender.id] = _Run(proc, log_path, datetime.now(UTC))
+        record_event(db, chain="cardano", event_type=STARTED, tender_id=tender.id, tx_hash=None)
+        db.commit()
+        logger.info("tender %s: automatic opening started", tender.id)

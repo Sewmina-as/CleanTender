@@ -2,8 +2,8 @@
 import { useEffect, useState } from "react";
 import Link from "next/link";
 import { getAdminOverview, type AdminOverview } from "@/lib/api";
-import UserNav from "../components/UserNav";
-import WalletButton from "../components/WalletButton";
+import PageHeader from "../components/PageHeader";
+import SiteHeader from "../components/SiteHeader";
 
 const short = (h: string | null) => (h ? `${h.slice(0, 10)}…${h.slice(-6)}` : "—");
 
@@ -25,22 +25,14 @@ export default function AdminDashboardPage() {
   }, []);
 
   return (
-    <main className="container" style={{ paddingTop: 120, paddingBottom: 80 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center", marginBottom: 20 }}>
-        <div style={{ display: "flex", alignItems: "center", gap: 16 }}>
-          <Link href="/tenders" className="link">← Tenders</Link>
-          <span className="pill" style={{ background: "var(--band)" }}>Transparency Portal</span>
-        </div>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <UserNav />
-          <WalletButton />
-        </div>
-      </div>
-
-      <h1 style={{ margin: "0 0 8px" }}>Admin & Public Auditor Dashboard</h1>
-      <p className="muted" style={{ maxWidth: 700, marginBottom: 32 }}>
-        Live cross-chain monitoring of the CleanTender network. Audit on-chain escrow deposits, background ZK relay jobs, and verified milestone disbursements.
-      </p>
+    <>
+    <SiteHeader />
+    <main className="container page">
+      <PageHeader
+        eyebrow="Transparency Portal"
+        title="Audit dashboard"
+        intro="Live view of escrow deposits, winner relays to Cardano and milestone payments."
+      />
 
       {error && <p role="alert" className="err">{error}</p>}
       {loading && <p className="muted">Loading real-time chain metrics…</p>}
@@ -148,7 +140,7 @@ export default function AdminDashboardPage() {
                           )}
                         </td>
                         <td style={{ padding: "12px 16px", color: "var(--muted)" }}>
-                          {e.observed_at ? new Date(e.observed_at).toLocaleTimeString("en-GB", { dateStyle: "short", timeStyle: "medium" }) : "—"}
+                          {e.observed_at ? new Date(e.observed_at).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "medium" }) : "—"}
                         </td>
                       </tr>
                     ))}
@@ -194,7 +186,7 @@ export default function AdminDashboardPage() {
                         <td style={{ padding: "12px 16px" }}>{j.attempts}</td>
                         <td style={{ padding: "12px 16px" }}>{short(j.tx_hash)}</td>
                         <td style={{ padding: "12px 16px", color: "var(--muted)" }}>
-                          {j.updated_at ? new Date(j.updated_at).toLocaleTimeString("en-GB", { dateStyle: "short", timeStyle: "medium" }) : "—"}
+                          {j.updated_at ? new Date(j.updated_at).toLocaleString("en-GB", { dateStyle: "short", timeStyle: "medium" }) : "—"}
                         </td>
                       </tr>
                     ))}
@@ -206,5 +198,6 @@ export default function AdminDashboardPage() {
         </>
       )}
     </main>
+    </>
   );
 }

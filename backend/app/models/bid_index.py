@@ -22,3 +22,5 @@ class BidIndex(Base):
     revealed_amount: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     placed_at: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     revealed_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
+    # Cardano payment key hash (56 hex) the vendor wants to be paid to; set at reveal.
+    payout_key: Mapped[str | None] = mapped_column(String(56), nullable=True)

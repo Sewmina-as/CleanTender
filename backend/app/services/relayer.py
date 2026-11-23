@@ -28,9 +28,10 @@ from sqlalchemy.orm import Session
 from app.core.config import settings
 from app.core.errors import AppError
 from app.core.process import CommandFailedToStart, CommandTimeout, build_argv, run_command
+from app.models.bid_index import BidIndex
 from app.models.relay_job import RelayJob
 from app.models.tender import Tender
-from app.services import midnight
+from app.services import midnight, midnight_sync
 from app.services.chain_events import record_event
 from app.services.tender_lifecycle import get_tender, transition
 
@@ -225,26 +226,78 @@ def _relay(escrow_tx: str, info: midnight.WinnerInfo) -> str:
     return matches[-1].lower()
 
 
-def _execute(contract: str, escrow_tx: str) -> tuple[str, str, int]:
-    """Read, validate, relay. Returns (tx_hash, payout_key, lowest_bid)."""
+def read_winner_from_db(db: Session, tender_id: int, contract: str) -> midnight.WinnerInfo:
+    """The lowest valid revealed bid, in the same shape the Midnight reader returns.
+
+    Only bids whose commitment was verified at reveal (revealed_at set), with an amount within the
+    budget and a 56-hex payout key, count. Ties go to the bid placed first.
+    """
+    tender = db.get(Tender, tender_id, populate_existing=True)
+    if tender is None:
+        raise PermanentRelayError("tender not found")
+    now = _now()
+    if now < tender.reveal_end:
+        raise RevealStillOpen()
+    best = db.scalars(
+        select(BidIndex)
+        .where(
+            BidIndex.tender_id == tender_id,
+            BidIndex.revealed_at.is_not(None),
+            BidIndex.revealed_amount.is_not(None),
+            BidIndex.revealed_amount > 0,
+            BidIndex.revealed_amount <= tender.budget_lovelace,
+            BidIndex.payout_key.is_not(None),
+        )
+        .order_by(BidIndex.revealed_amount, BidIndex.placed_at, BidIndex.id)
+        .limit(1)
+    ).first()
+    db.rollback()  # read only; do not hold anything open during the slow relay command
+    if best is None:
+        raise PermanentRelayError("no bids were revealed, so there is no winner")
+    return midnight.WinnerInfo.model_validate(
+        {
+            "contractAddress": contract,
+            "revealEnd": str(int(tender.reveal_end.timestamp())),
+            "checkedAt": str(int(now.timestamp())),
+            "revealClosed": True,
+            "hasWinner": True,
+            "lowestBid": str(best.revealed_amount),
+            "winnerPayout": best.payout_key,
+        }
+    )
+
+
+def _read_winner(db: Session, tender_id: int, contract: str) -> midnight.WinnerInfo:
+    source = (settings.winner_source or "database").strip().lower()
+    if source == "database":
+        return read_winner_from_db(db, tender_id, contract)
+    if source != "midnight":
+        raise PermanentRelayError(f"unknown WINNER_SOURCE {source!r}; use database or midnight")
     try:
-        info = midnight.read_winner(contract)
+        return midnight.read_winner(contract)
     except midnight.RevealWindowOpen as exc:
         raise RevealStillOpen() from exc
     except midnight.NoWinnerRevealed as exc:
         raise PermanentRelayError("no bids were revealed, so there is no winner") from exc
     except midnight.MidnightReadError as exc:
         raise TransientRelayError(str(exc)) from exc
+
+
+def _execute(
+    db: Session, tender_id: int, contract: str, escrow_tx: str
+) -> tuple[str, str, int, midnight.WinnerInfo]:
+    """Read, validate, relay. Returns (tx_hash, payout_key, lowest_bid, reader result)."""
+    info = _read_winner(db, tender_id, contract)
     payout, bid = validate_winner(info, contract)
     tx_hash = _relay(escrow_tx, info)
-    return tx_hash, payout, bid
+    return tx_hash, payout, bid, info
 
 
 # ---------------------------------------------------------------- finishing a job
 
 
 def _backoff(attempts: int) -> timedelta:
-    seconds = RELAYER_BACKOFF_SECONDS * (2 ** max(attempts - 1, 0))
+    seconds = settings.relayer_backoff_seconds * (2 ** max(attempts - 1, 0))
     return timedelta(seconds=min(seconds, MAX_BACKOFF_SECONDS))
 
 
@@ -287,7 +340,7 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
         return Outcome(job_id, tender_id, "failed", "not published")
 
     try:
-        tx_hash, payout, bid = _execute(contract, escrow_tx)
+        tx_hash, payout, bid, info = _execute(db, tender_id, contract, escrow_tx)
     except RevealStillOpen:
         finish(
             "pending",
@@ -315,9 +368,16 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
         finish("pending", str(exc), retry_in=_backoff(attempts))
         logger.warning("relay job %s attempt %s failed, will retry", job_id, attempts)
         return Outcome(job_id, tender_id, "retry", str(exc))
+    except Exception as exc:  # never leave a job stuck in `running`
+        db.rollback()
+        logger.exception("relay job %s crashed", job_id)
+        finish("failed", f"unexpected {type(exc).__name__}: {exc}; check the chain before queueing again")
+        return Outcome(job_id, tender_id, "failed", str(exc))
 
     # The transaction was sent. Record it in one commit (rule 6).
     tender = get_tender(db, tender_id, lock=True)
+    if info.bids:  # Midnight mode: keep the public bid list in step with the final ledger
+        midnight_sync.apply_bids(db, tender_id, info.bids)
     if tender.status == "reveal":
         tender.winner_payout_key = payout
         tender.winning_bid = bid

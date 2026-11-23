@@ -6,6 +6,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.errors import NotFoundError
+from app.core.security import Principal, ensure_can_manage, require_buyer
 from app.db.session import get_db
 from app.models.document import Document
 from app.schemas.document import DocumentOut
@@ -17,8 +18,14 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 
 @router.post("/tenders/{tender_id}/documents", response_model=DocumentOut, status_code=201)
-def upload_document(tender_id: int, db: DbSession, file: Annotated[UploadFile, File()]) -> Document:
-    lifecycle.get_tender(db, tender_id)  # 404 before any bytes are stored
+def upload_document(
+    tender_id: int,
+    db: DbSession,
+    file: Annotated[UploadFile, File()],
+    who: Annotated[Principal, Depends(require_buyer)],
+) -> Document:
+    tender = lifecycle.get_tender(db, tender_id)  # 404 before any bytes are stored
+    ensure_can_manage(who, tender.creator_id)
     stored = storage.save_upload(file.file, file.filename)
     doc = Document(
         tender_id=tender_id,

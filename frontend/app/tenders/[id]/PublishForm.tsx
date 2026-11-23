@@ -1,51 +1,195 @@
 "use client";
-import { useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { publishTender } from "@/lib/api";
+import { API_URL } from "@/lib/api";
+import { useAuth } from "@/lib/authContext";
+import { canManageTender } from "@/lib/permissions";
+import { postJson } from "./bidReceipt";
 
-export default function PublishForm({ tenderId }: { tenderId: number }) {
+const HEX64 = /^[0-9a-f]{64}$/i;
+
+type OpenState = { state: "idle" | "queued" | "running" | "failed" | "done"; error: string | null };
+
+/**
+ * Opens bidding.
+ * - autoOpen (OPEN_TENDER_COMMAND set on the backend): one click. The worker deploys the Midnight
+ *   contract, locks the escrow on Cardano and publishes; this panel shows the progress.
+ * - Otherwise, or as a fallback: paste the Midnight contract address and escrow transaction.
+ *   In demo mode both are optional and the backend fills in placeholders.
+ */
+export default function PublishForm({
+  tenderId,
+  creatorId,
+  requireChainIds = false,
+  autoOpen = false,
+}: {
+  tenderId: number;
+  creatorId?: number | null;
+  requireChainIds?: boolean;
+  autoOpen?: boolean;
+}) {
   const router = useRouter();
+  const { user } = useAuth();
+  const [contract, setContract] = useState("");
+  const [escrowTx, setEscrowTx] = useState("");
+  const [showIds, setShowIds] = useState(requireChainIds && !autoOpen);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [open, setOpen] = useState<OpenState>({ state: "idle", error: null });
 
-  async function handleAutoPublish() {
+  const refreshState = useCallback(async () => {
+    try {
+      const res = await fetch(`${API_URL}/tenders/${tenderId}/auto-open`, { cache: "no-store" });
+      if (!res.ok) return;
+      const s = (await res.json()) as OpenState;
+      setOpen(s);
+      if (s.state === "done") router.refresh();
+    } catch {
+      /* API briefly unreachable: try again on the next tick */
+    }
+  }, [tenderId, router]);
+
+  // Pick up a run already in progress (e.g. after a reload), then follow it while it runs.
+  useEffect(() => {
+    if (autoOpen) refreshState();
+  }, [autoOpen, refreshState]);
+  const busy = open.state === "queued" || open.state === "running";
+  useEffect(() => {
+    if (!busy) return;
+    const t = setInterval(refreshState, 5000);
+    return () => clearInterval(t);
+  }, [busy, refreshState]);
+
+  async function startAutoOpen() {
     setError("");
+    try {
+      setOpen(await postJson<OpenState>(`${API_URL}/tenders/${tenderId}/auto-open`, {}));
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start.");
+    }
+  }
+
+  async function handlePublish(e: React.FormEvent) {
+    e.preventDefault();
+    setError("");
+    const c = contract.trim().toLowerCase();
+    const tx = escrowTx.trim().toLowerCase();
+    if (requireChainIds && (!c || !tx)) return setError("Paste both the Midnight contract address and the escrow transaction.");
+    if (c && !HEX64.test(c)) return setError("The Midnight contract address must be 64 hex characters.");
+    if (tx && !HEX64.test(tx)) return setError("The escrow transaction hash must be 64 hex characters.");
+
     setSaving(true);
     try {
-      // Calls backend publish endpoint which automatically provisions Cardano escrow & Midnight contract
-      await publishTender(tenderId);
+      await postJson(`${API_URL}/tenders/${tenderId}/publish`, { midnight_contract: c || null, escrow_tx: tx || null });
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Could not publish tender automatically.");
+      setError(err instanceof Error ? err.message : "Could not publish the tender.");
       setSaving(false);
     }
   }
 
+  if (!canManageTender(user, creatorId)) {
+    return (
+      <section className="panel">
+        <span className="pill2">Status: Draft</span>
+        <p className="muted sm" style={{ marginTop: 10 }}>This tender has not been published yet. Only its buyer can open bidding.</p>
+      </section>
+    );
+  }
+
+  const manualForm = (
+    <form onSubmit={handlePublish} className="form" style={{ marginTop: 18 }} noValidate>
+      {!requireChainIds && !autoOpen && (
+        <button type="button" className="btn-plain" style={{ justifySelf: "start" }} onClick={() => setShowIds((v) => !v)}>
+          {showIds ? "− Hide chain ids" : "+ I have deployed contracts"}
+        </button>
+      )}
+      {showIds && (
+        <>
+          <label className="field">
+            <span>Midnight contract address</span>
+            <input value={contract} onChange={(e) => setContract(e.target.value)} spellCheck={false} autoComplete="off" placeholder="64 hex characters" />
+          </label>
+          <label className="field">
+            <span>Cardano escrow transaction hash</span>
+            <input value={escrowTx} onChange={(e) => setEscrowTx(e.target.value)} spellCheck={false} autoComplete="off" placeholder="64 hex characters" />
+          </label>
+        </>
+      )}
+      {(showIds || !autoOpen) && (
+        <button className={autoOpen ? "btn btn-sm" : "btn"} type="submit" disabled={saving} style={{ justifySelf: "start" }}>
+          {saving ? "Opening…" : autoOpen ? "Open bidding with these ids" : "Open bidding"}
+        </button>
+      )}
+    </form>
+  );
+
   return (
-    <section className="block card" style={{ padding: "28px 32px", border: "1.5px solid var(--o1)", marginTop: 28 }}>
-      <div style={{ display: "flex", alignItems: "center", gap: 10, marginBottom: 8 }}>
-        <span className="pill">⚡ Automated Blockchain Provisioning</span>
+    <section className="panel">
+      <div className="panel-head">
+        <div>
+          <span className="pill">{requireChainIds || autoOpen ? "Midnight + Cardano" : "Demo mode"}</span>
+          <h2>Open bidding</h2>
+        </div>
         <span className="pill2">Status: Draft</span>
       </div>
 
-      <h2 style={{ margin: "6px 0 10px" }}>Open Bidding for this Tender</h2>
-      <p className="muted sm" style={{ maxWidth: 640 }}>
-        Publishing this tender programmatically locks the budget into the <b>Cardano Aiken smart contract escrow</b> and provisions a dedicated <b>Midnight zero-knowledge sealed-bid contract</b>. No manual contract compilation or hash entry is required.
-      </p>
+      {autoOpen ? (
+        <>
+          <p className="muted sm" style={{ maxWidth: 660, marginTop: 10 }}>
+            One click deploys this tender&apos;s sealed-bid contract{requireChainIds ? " on Midnight" : ""}, locks the budget in
+            the Cardano escrow with its milestones, and opens bidding. It takes a few minutes; you can leave this page.
+          </p>
 
-      {error && <p role="alert" className="err" style={{ marginTop: 12 }}>{error}</p>}
-
-      <div style={{ marginTop: 20 }}>
-        <button
-          className="btn"
-          type="button"
-          disabled={saving}
-          onClick={handleAutoPublish}
-          style={{ border: 0, cursor: "pointer" }}
-        >
-          {saving ? "Locking Escrow & Deploying to Midnight…" : "🚀 Auto-Lock Escrow & Open Bidding"}
-        </button>
-      </div>
+          {busy ? (
+            <div className="callout info" role="status" style={{ display: "grid", gap: 6 }}>
+              <b>{open.state === "queued" ? "Starting…" : "Working on it…"}</b>
+              <ol style={{ margin: 0, paddingLeft: 18 }}>
+                {requireChainIds && <li>Deploy the sealed-bid contract on Midnight</li>}
+                <li>Lock the budget in the Cardano escrow</li>
+                <li>Open bidding</li>
+              </ol>
+              <span className="sm">This page updates by itself.</span>
+            </div>
+          ) : (
+            <>
+              {open.state === "failed" && (
+                <div className="callout" role="alert" style={{ background: "rgba(179,38,30,.08)", color: "#7f1d1d" }}>
+                  <b>Opening failed.</b>
+                  <pre style={{ whiteSpace: "pre-wrap", margin: "6px 0 0", fontSize: ".76rem" }}>{open.error}</pre>
+                </div>
+              )}
+              <button className="btn" type="button" onClick={startAutoOpen} style={{ marginTop: 16 }}>
+                {open.state === "failed" ? "Try again" : "Open bidding automatically"}
+              </button>
+              <div style={{ marginTop: 14 }}>
+                <button type="button" className="btn-plain" onClick={() => setShowIds((v) => !v)}>
+                  {showIds ? "− Hide manual entry" : "Or enter the ids by hand"}
+                </button>
+              </div>
+            </>
+          )}
+          {error && <p role="alert" className="err" style={{ marginTop: 12 }}>{error}</p>}
+          {!busy && showIds && manualForm}
+        </>
+      ) : (
+        <>
+          {requireChainIds ? (
+            <ol className="muted sm" style={{ maxWidth: 660, margin: "12px 0 0", paddingLeft: 18, display: "grid", gap: 4 }}>
+              <li>Run <code>node open-tender.mjs {tenderId}</code> in blockchain/scripts, or:</li>
+              <li>Deploy the contract with <code>npx tsx scripts/deploy-tender.ts {tenderId}</code> and lock the escrow with <code>node lock.mjs {tenderId}</code>.</li>
+              <li>Paste both ids below.</li>
+            </ol>
+          ) : (
+            <p className="muted sm" style={{ maxWidth: 660, marginTop: 10 }}>
+              Opens bidding straight away. Without real ids the backend uses placeholders, which is fine for a
+              demo but cannot be settled on Cardano.
+            </p>
+          )}
+          {error && <p role="alert" className="err" style={{ marginTop: 12 }}>{error}</p>}
+          {manualForm}
+        </>
+      )}
     </section>
   );
 }

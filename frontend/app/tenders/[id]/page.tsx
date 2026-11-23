@@ -1,12 +1,25 @@
-import Link from "next/link";
 import { notFound } from "next/navigation";
 import { API_URL, getTender, listBids, listDocuments, listMilestones } from "@/lib/api";
 import AutoRefresh from "./AutoRefresh";
 import BidForm from "./BidForm";
 import MilestonesList from "./MilestonesList";
 import PublishForm from "./PublishForm";
-import UserNav from "../../components/UserNav";
-import WalletButton from "../../components/WalletButton";
+import RevealForm from "./RevealForm";
+import MidnightBidPanel from "./MidnightBidPanel";
+import PageHeader from "../../components/PageHeader";
+import SiteHeader from "../../components/SiteHeader";
+
+type ChainConfig = { winner_source: "database" | "midnight"; placeholders_allowed: boolean; auto_open?: boolean };
+
+async function getChainConfig(): Promise<ChainConfig> {
+  try {
+    const res = await fetch(`${API_URL}/config/chain`, { cache: "no-store" });
+    if (res.ok) return (await res.json()) as ChainConfig;
+  } catch {
+    /* older backend: fall through */
+  }
+  return { winner_source: "database", placeholders_allowed: true };
+}
 
 const STEPS = ["draft", "open", "reveal", "awarded", "completed"] as const;
 const HINT: Record<string, string> = {
@@ -31,26 +44,35 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
   const tender = await getTender(tenderId).catch(() => null);
   if (!tender) notFound();
 
-  const [milestones, bids, docs] = await Promise.all([
+  const [milestones, bids, docs, chain] = await Promise.all([
     listMilestones(tenderId).catch(() => []),
     listBids(tenderId).catch(() => []),
     listDocuments(tenderId).catch(() => []),
+    getChainConfig(),
   ]);
+  const onMidnight = chain.winner_source === "midnight";
 
   const step = STEPS.indexOf(tender.status as (typeof STEPS)[number]);
 
+  // The worker updates the status every few seconds, so go by the deadlines themselves.
+  const now = Date.now();
+  const biddingClosed = now >= new Date(tender.bidding_end).getTime();
+  const revealClosed = now >= new Date(tender.reveal_end).getTime();
+  const canBid = tender.status === "open" && !biddingClosed;
+  const canReveal = ["open", "reveal"].includes(tender.status) && biddingClosed && !revealClosed;
+  const awaitingWinner = tender.status === "reveal" && revealClosed;
+  const revealedCount = bids.filter((b) => b.revealed_amount != null).length;
+
   return (
-    <main className="container" style={{ paddingTop: 120, paddingBottom: 80 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <Link href="/tenders" className="link">← Tenders</Link>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <UserNav />
-          <WalletButton />
-        </div>
-      </div>
-      <span className="eyebrow" style={{ display: "block", marginTop: 20 }}>{tender.category}</span>
-      <h1 style={{ margin: "6px 0 10px" }}>{tender.title}</h1>
-      <p className="muted" style={{ maxWidth: 640 }}>{tender.description || "No description."}</p>
+    <>
+    <SiteHeader />
+    <main className="container page">
+      <PageHeader
+        back={{ href: "/tenders", label: "Tenders" }}
+        eyebrow={tender.category}
+        title={tender.title}
+        intro={tender.description || "No description."}
+      />
 
       {tender.status === "cancelled" ? (
         <p className="err" role="status">Cancelled</p>
@@ -64,15 +86,37 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
         </ol>
       )}
       <p className="muted">{HINT[tender.status]}</p>
+      {onMidnight && ["open", "reveal"].includes(tender.status) && (
+        <p className="muted sm">Bids for this tender live on Midnight. The list below refreshes from the ledger every couple of minutes.</p>
+      )}
 
       {["open", "reveal", "awarded"].includes(tender.status) && <AutoRefresh />}
-      {tender.status === "draft" && <PublishForm tenderId={tenderId} />}
-      {tender.status === "open" && <BidForm tenderId={tenderId} />}
+      {tender.status === "draft" && (
+        <PublishForm tenderId={tenderId} creatorId={tender.creator_id} requireChainIds={!chain.placeholders_allowed} autoOpen={Boolean(chain.auto_open)} />
+      )}
+      {onMidnight && tender.midnight_contract && (canBid || canReveal) && (
+        <MidnightBidPanel
+          contract={tender.midnight_contract}
+          phase={canBid ? "bidding" : "reveal"}
+          closesAt={canBid ? tender.bidding_end : tender.reveal_end}
+        />
+      )}
+      {!onMidnight && canBid && <BidForm tenderId={tenderId} />}
+      {!onMidnight && canReveal && <RevealForm tenderId={tenderId} revealEnd={tender.reveal_end} />}
+      {(canReveal || awaitingWinner) && (
+        <p className="muted" role="status" style={{ marginTop: 16 }}>
+          Reveal progress: <b>{revealedCount}</b> of <b>{bids.length}</b> sealed bids revealed.
+          {awaitingWinner &&
+            (revealedCount > 0
+              ? " The reveal period has ended. Selecting the lowest valid bid and recording it on Cardano…"
+              : " The reveal period has ended with no revealed bids, so there is no winner.")}
+        </p>
+      )}
       <div className="facts">
         <div><span className="eyebrow">Budget</span><b>{ada(tender.budget_lovelace)} ADA</b></div>
         <div><span className="eyebrow">Bidding closes</span><b>{when(tender.bidding_end)}</b></div>
         <div><span className="eyebrow">Reveal ends</span><b>{when(tender.reveal_end)}</b></div>
-        {tender.winning_bid != null && <div><span className="eyebrow">Winning bid</span><b>{tender.winning_bid}</b></div>}
+        {tender.winning_bid != null && <div><span className="eyebrow">Winning bid</span><b>{ada(tender.winning_bid)} ADA</b></div>}
       </div>
 
       {(tender.escrow_tx || tender.midnight_contract) && (
@@ -96,6 +140,8 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
         initialMilestones={milestones}
         tenderStatus={tender.status}
         budgetLovelace={tender.budget_lovelace}
+        creatorId={tender.creator_id}
+        demoMode={chain.placeholders_allowed}
       />
 
       <section className="block">
@@ -141,5 +187,6 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
         )}
       </section>
     </main>
+    </>
   );
 }

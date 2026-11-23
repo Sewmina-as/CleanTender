@@ -105,6 +105,7 @@ class TenderOut(BaseModel):
     winner_payout_key: str | None
     winning_bid: int | None
     awarded_tx: str | None
+    creator_id: int | None = None
     created_at: datetime
     updated_at: datetime
 

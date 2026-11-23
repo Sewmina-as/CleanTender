@@ -4,6 +4,7 @@ from fastapi import APIRouter, Depends, status
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
+from app.core.config import settings
 from app.core.errors import AppError, ConflictError
 from app.core.security import (
     create_access_token,
@@ -65,6 +66,8 @@ def seed_demo_users_if_empty(db: Session) -> None:
 
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
 def register(user_in: UserCreate, db: DbSession) -> Token:
+    if user_in.role == "admin":
+        raise AppError(403, "forbidden", "Admin accounts cannot be created through sign-up")
     existing = db.scalar(select(User).where(User.email == user_in.email.lower()))
     if existing:
         raise ConflictError("email_exists", "A user with this email already exists")
@@ -87,7 +90,8 @@ def register(user_in: UserCreate, db: DbSession) -> Token:
 
 @router.post("/login", response_model=Token)
 def login(login_in: UserLogin, db: DbSession) -> Token:
-    seed_demo_users_if_empty(db)
+    if settings.is_development:
+        seed_demo_users_if_empty(db)
     user = db.scalar(select(User).where(User.email == login_in.email.lower()))
     if not user or not verify_password(login_in.password, user.password_hash):
         raise AppError(401, "invalid_credentials", "Invalid email or password")
@@ -103,5 +107,7 @@ def me(current_user: Annotated[User, Depends(get_current_user)]) -> User:
 
 @router.post("/seed", status_code=status.HTTP_200_OK)
 def seed(db: DbSession) -> dict[str, str]:
+    if not settings.is_development:
+        raise AppError(403, "forbidden", "Demo accounts are only available in development")
     seed_demo_users_if_empty(db)
     return {"status": "ok", "message": "Demo users seeded successfully"}

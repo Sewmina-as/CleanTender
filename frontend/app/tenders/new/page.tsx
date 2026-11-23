@@ -1,11 +1,10 @@
 "use client";
 import { useState } from "react";
 import { useRouter } from "next/navigation";
-import Link from "next/link";
 import { createTender } from "@/lib/api";
 import { useAuth } from "@/lib/authContext";
-import UserNav from "../../components/UserNav";
-import WalletButton from "../../components/WalletButton";
+import PageHeader from "../../components/PageHeader";
+import SiteHeader from "../../components/SiteHeader";
 
 const toLovelace = (ada: string) => Math.round(parseFloat(ada || "0") * 1_000_000);
 
@@ -47,7 +46,7 @@ export default function NewTenderPage() {
         reveal_end: new Date(revealEnd).toISOString(),
         milestones: parts.map((m) => ({ amount_lovelace: toLovelace(m) })),
       });
-      router.push("/tenders");
+      router.push("/tenders?view=mine");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the tender.");
       setSaving(false);
@@ -55,16 +54,20 @@ export default function NewTenderPage() {
   }
 
   return (
-    <main className="container" style={{ paddingTop: 120, paddingBottom: 80 }}>
-      <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
-        <Link href="/tenders" className="link">← Tenders</Link>
-        <div style={{ display: "flex", alignItems: "center", gap: 12 }}>
-          <UserNav />
-          <WalletButton />
-        </div>
-      </div>
-      <h1 style={{ margin: "20px 0 10px" }}>New tender</h1>
+    <>
+    <SiteHeader />
+    <main className="container page">
+      <PageHeader
+        back={{ href: "/tenders", label: "Tenders" }}
+        title="New tender"
+        intro="Set the budget, the two deadlines and how the money is paid out by milestone."
+      />
 
+      {!user && (
+        <div className="callout info" style={{ marginBottom: 20 }}>
+          <a className="link" href="/login">Sign in</a> as a buyer to publish a tender.
+        </div>
+      )}
       {user && user.role !== "buyer" && user.role !== "admin" && (
         <div style={{ background: "rgba(255,176,58,.15)", border: "1px solid var(--o1)", padding: "12px 16px", borderRadius: 8, marginBottom: 20, fontSize: ".84rem" }}>
           ℹ You are currently signed in as a <b>{user.role}</b>. Only registered <b>Buyers (Procurement Entities)</b> publish government tenders.
@@ -130,5 +133,6 @@ export default function NewTenderPage() {
         </button>
       </form>
     </main>
+    </>
   );
 }

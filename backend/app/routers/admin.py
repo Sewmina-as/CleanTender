@@ -5,7 +5,7 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.security import require_admin
+from app.core.security import Principal, get_principal, require_admin
 from app.db.session import get_db
 from app.models.bid_index import BidIndex
 from app.models.chain_event import ChainEvent
@@ -13,7 +13,7 @@ from app.models.relay_job import RelayJob
 from app.models.tender import Tender
 from app.models.user import User
 from app.schemas.chain import RelayJobOut, SyncResult
-from app.services import chain_sync, relayer
+from app.services import chain_sync, midnight, midnight_sync, relayer
 from app.services import tender_lifecycle as lifecycle
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -21,7 +21,11 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 
 @router.get("/overview")
-def get_admin_overview(db: DbSession) -> dict[str, Any]:
+def get_admin_overview(
+    db: DbSession, principal: Annotated[Principal, Depends(get_principal)]
+) -> dict[str, Any]:
+    # Tenders, jobs and chain events are public audit data. Accounts are not.
+    can_see_users = principal.role in ("admin", "auditor")
     # Counts
     total_tenders = db.scalar(select(func.count(Tender.id))) or 0
     open_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status == "open")) or 0
@@ -52,17 +56,18 @@ def get_admin_overview(db: DbSession) -> dict[str, Any]:
     )
 
     # Users
-    users = list(
-        db.scalars(
-            select(User).order_by(User.id.desc()).limit(10)
-        ).all()
+    users = (
+        list(db.scalars(select(User).order_by(User.id.desc()).limit(10)).all())
+        if can_see_users
+        else []
     )
 
     return {
         "health": {
             "database": "online",
             "cardano_preprod": "configured" if settings.blockfrost_project_id else "offline",
-            "midnight_indexer": "online",
+            "midnight_indexer": "configured" if settings.midnight_mode else "not used",
+            "winner_source": "midnight" if settings.midnight_mode else "database",
             "worker_interval_sec": settings.worker_interval_seconds,
         },
         "stats": {
@@ -123,3 +128,14 @@ def force_sync(tender_id: int, db: DbSession) -> SyncResult:
 @router.post("/tenders/{tender_id}/relay", response_model=RelayJobOut, status_code=202, dependencies=[Depends(require_admin)])
 def queue_relay(tender_id: int, db: DbSession) -> RelayJob:
     return relayer.queue_job_for_admin(db, tender_id)
+
+
+@router.post("/tenders/{tender_id}/midnight-sync", response_model=SyncResult, dependencies=[Depends(require_admin)])
+def force_midnight_sync(tender_id: int, db: DbSession) -> SyncResult:
+    """Read the tender's Midnight contract now and refresh its bid list."""
+    tender = lifecycle.get_tender(db, tender_id)
+    try:
+        actions = midnight_sync.sync_tender(db, tender)
+    except midnight.MidnightReadError as exc:
+        return SyncResult(tender_id=tender_id, status=tender.status, actions=[f"error: {exc}"])
+    return SyncResult(tender_id=tender_id, status=tender.status, actions=actions or ["no_changes"])

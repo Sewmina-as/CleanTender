@@ -2,6 +2,8 @@
 import { useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
+import PageHeader from "../components/PageHeader";
+import SiteHeader from "../components/SiteHeader";
 import { useAuth } from "@/lib/authContext";
 
 const DEMO_LOGINS = [
@@ -56,12 +58,10 @@ export default function LoginPage() {
   }
 
   return (
-    <main className="container" style={{ paddingTop: 120, paddingBottom: 80, maxWidth: 540 }}>
-      <Link href="/" className="link">← Home</Link>
-      <h1 style={{ margin: "20px 0 8px" }}>Sign In to CleanTender</h1>
-      <p className="muted" style={{ marginBottom: 28 }}>
-        Select your role profile to access tender management, confidential ZK bidding, or public audits.
-      </p>
+    <>
+    <SiteHeader />
+    <main className="container page page-narrow">
+      <PageHeader title="Sign In to CleanTender" intro="Select your role profile to access tender management, confidential ZK bidding, or public audits." />
 
       {/* 1-Click Demo Profiles for Judges */}
       <div className="card" style={{ padding: "20px 24px", marginBottom: 28, border: "1.5px solid var(--o1)" }}>
@@ -143,5 +143,6 @@ export default function LoginPage() {
         Don&apos;t have an account? <Link href="/register" className="link sm">Register here</Link>
       </p>
     </main>
+    </>
   );
 }

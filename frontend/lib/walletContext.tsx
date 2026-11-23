@@ -43,6 +43,27 @@ const KNOWN_WALLETS = [
 
 const WalletContext = createContext<WalletContextType | null>(null);
 
+/** CIP-30 getBalance() returns CBOR: either a plain coin amount or [coin, assets]. Returns lovelace. */
+function lovelaceFromCbor(hex: string): bigint | null {
+  const b = (hex.match(/../g) ?? []).map((h) => parseInt(h, 16));
+  let i = 0;
+  if ((b[0] >> 5) === 4) i = 1; // array: the coin is its first item
+  const major = b[i] >> 5;
+  const info = b[i] & 0x1f;
+  if (major !== 0) return null;
+  if (info < 24) return BigInt(info);
+  const len = { 24: 1, 25: 2, 26: 4, 27: 8 }[info as 24 | 25 | 26 | 27];
+  if (!len) return null;
+  let v = BigInt(0);
+  for (let k = 1; k <= len; k++) v = (v << BigInt(8)) | BigInt(b[i + k] ?? 0);
+  return v;
+}
+
+function formatAda(lovelace: bigint | null): string {
+  if (lovelace === null) return "—";
+  return (Number(lovelace) / 1_000_000).toLocaleString("en-US", { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+}
+
 export function WalletProvider({ children }: { children: React.ReactNode }) {
   const [isConnected, setIsConnected] = useState(false);
   const [walletKey, setWalletKey] = useState<string | null>(null);
@@ -107,6 +128,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         getChangeAddress?: () => Promise<string>;
         getUsedAddresses?: () => Promise<string[]>;
         getNetworkId?: () => Promise<number>;
+        getBalance?: () => Promise<string>;
       };
 
       let rawAddress = "";
@@ -130,7 +152,13 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       setWalletName(wInfo ? wInfo.name : key);
       setAddress(formatted);
       setNetwork(net);
-      setBalanceAda("1,250.00");
+      let balance: bigint | null = null;
+      try {
+        if (api.getBalance) balance = lovelaceFromCbor(await api.getBalance());
+      } catch {
+        balance = null;
+      }
+      setBalanceAda(formatAda(balance));
       setIsModalOpen(false);
       localStorage.setItem("cleantender_wallet", key);
     } catch (err) {
