@@ -1,22 +1,26 @@
 "use client";
 import { useEffect, useState } from "react";
 import Link from "next/link";
+import {motion,useReducedMotion} from "framer-motion";
+import UiIcon from "../components/UiIcon";
 import { listTenders, type Tender } from "@/lib/api";
+import {phaseOf} from "@/lib/tenderPresentation";
 import { useAuth } from "@/lib/authContext";
 
 const ada = (lovelace: number) => (lovelace / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 });
 const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { dateStyle: "medium" });
-const tone = (s: string) =>
-  s === "open" || s === "reveal" ? "approved" : s === "awarded" || s === "completed" ? "released" : "";
+
 
 type View = "all" | "mine";
 
 /** All published tenders for everyone; buyers (and admins) also get "My tenders", drafts included. */
 export default function TenderBrowser({ initial, initialView }: { initial: Tender[]; initialView: View }) {
   const { user, isLoading } = useAuth();
-  const canOwn = user?.role === "buyer" || user?.role === "admin";
+  const canOwn = user?.role === "buyer";
+  const reduce=useReducedMotion();
   const [view, setView] = useState<View>(initialView);
   const [mine, setMine] = useState<Tender[] | null>(null);
+  const [mineOwner,setMineOwner]=useState<number|null>(null);
   const [query,setQuery]=useState("");
   const [status,setStatus]=useState("all");
   const [error, setError] = useState("");
@@ -25,9 +29,11 @@ export default function TenderBrowser({ initial, initialView }: { initial: Tende
     if (view !== "mine" || !user || !canOwn) return;
     setMine(null);
     setError("");
+    let active=true;
     listTenders({ creatorId: user.id })
-      .then(setMine)
-      .catch((e) => setError(e instanceof Error ? e.message : "Could not load your tenders."));
+      .then(rows=>{if(active){setMine(rows);setMineOwner(user.id);}})
+      .catch((e) => {if(active)setError(e instanceof Error ? e.message : "Could not load your tenders.");});
+    return()=>{active=false;};
   }, [view, user, canOwn]);
 
   function choose(v: View) {
@@ -36,7 +42,7 @@ export default function TenderBrowser({ initial, initialView }: { initial: Tende
   }
 
   const showingMine = view === "mine" && canOwn;
-  const source = showingMine ? mine : initial;
+  const source = showingMine ? (mineOwner===user?.id?mine:null) : initial;
   const list=source?.filter(t=>(status==="all"||t.status===status)&&`${t.title} ${t.description} ${t.category}`.toLowerCase().includes(query.toLowerCase()));
 
   return (
@@ -76,20 +82,18 @@ export default function TenderBrowser({ initial, initialView }: { initial: Tende
       )}
 
       {list && list.length > 0 && (
-        <div className="grid" style={{ gridTemplateColumns: "repeat(auto-fill, minmax(280px, 1fr))", marginTop: 28 }}>
+        <div className="market-grid">
           {list.map((t) => (
-            <article key={t.id} className="card svc" style={{ margin: 0 }}>
-              <span className={`pill2 ${tone(t.status)}`}>{t.status}</span>
+            <motion.article key={t.id} className="market-card" initial={reduce?false:{opacity:0,y:8}} animate={{opacity:1,y:0}} transition={{duration:.22}}>
+              <span className={`dash-status status-${phaseOf(t,Date.now())}`}>{phaseOf(t,Date.now())==="waiting"?"Awaiting outcome":phaseOf(t,Date.now())}</span>
               <h3 style={{ margin: "10px 0 6px" }}>
                 <Link href={`/tenders/${t.id}`}>{t.title}</Link>
               </h3>
               <p style={{ marginBottom: 12 }}>{t.description || "No description"}</p>
               <p><b>{ada(t.budget_lovelace)} ADA</b> · {t.category}</p>
               <p className="muted sm">Bids close {day(t.bidding_end)} · reveal ends {day(t.reveal_end)}</p>
-              {showingMine && t.status === "draft" && (
-                <p className="sm" style={{ marginTop: 8 }}><Link className="link" href={`/tenders/${t.id}`}>Open bidding →</Link></p>
-              )}
-            </article>
+              <Link className="market-action" href={`/tenders/${t.id}`}>{showingMine&&t.status==="draft"?"Manage draft":"View opportunity"}<UiIcon name="arrow"/></Link>
+            </motion.article>
           ))}
         </div>
       )}

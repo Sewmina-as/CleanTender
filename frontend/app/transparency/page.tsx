@@ -33,9 +33,9 @@ export default function TransparencyPage() {
       <div className="card" style={{padding:20}}><small>Budget difference (not refund confirmation)</small><h2>{ada(savings)} ADA</h2></div>
     </div><p className="muted sm">Up to 200 records per status. Database entries are not independent cryptographic proofs; inspect the transaction links and milestone history for verification.</p>
     {rows.length ? <div className="dash-table-wrap"><table className="dash-table"><thead><tr><th>Tender</th><th>Budget</th><th>Winning bid</th><th>Status</th><th>Escrow</th></tr></thead><tbody>{rows.map(t=><tr key={t.id}>
-      <td><Link className="dash-link" href={`/tenders/${t.id}`}>{t.title}</Link></td><td>{ada(t.budget_lovelace)} ADA</td><td>{t.winning_bid==null?"—":`${ada(t.winning_bid)} ADA`}</td><td>{t.status}</td>
+      <td><Link className="dash-link" href={`/tenders/${t.id}`}>{t.title}</Link></td><td>{ada(t.budget_lovelace)} ADA</td><td>{t.winning_bid==null?"—":`${ada(t.winning_bid)} ADA`}</td><td><span className={`dash-status status-${t.status}`}>{t.status}</span></td>
       <td>{t.escrow_tx?<a className="dash-link" target="_blank" rel="noreferrer" href={`https://preprod.cardanoscan.io/transaction/${t.escrow_tx}`}>Inspect ↗</a>:"—"}</td>
     </tr>)}</tbody></table></div>:<p className="callout info">No published awards yet. Once a tender is awarded it will appear here.</p>}</>}
-    <footer className="dash-footer">CleanTender by Horosyx · Team Horous · Testnet prototype</footer>
+    
   </main></>;
 }

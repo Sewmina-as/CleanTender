@@ -1,5 +1,7 @@
 import type { Metadata } from "next";
 import "./globals.css";
+import "./design-system.css";
+import SiteFooter from "./components/SiteFooter";
 import { AuthProvider } from "@/lib/authContext";
 import { WalletProvider } from "@/lib/walletContext";
 
@@ -17,7 +19,8 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
       <body suppressHydrationWarning>
         <AuthProvider>
           <WalletProvider>
-            {children}
+            <div className="product-app">{children}</div>
+            <SiteFooter/>
           </WalletProvider>
         </AuthProvider>
       </body>

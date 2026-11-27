@@ -1,5 +1,5 @@
 "use client";
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useState, useRef } from "react";
 import { formatCardanoAddress } from "./bech32";
 
 export type WalletInfo = {
@@ -7,6 +7,7 @@ export type WalletInfo = {
   name: string;
   icon?: string;
   isInstalled: boolean;
+  storeUrl?: string;
 };
 
 type WalletContextType = {
@@ -76,36 +77,31 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [availableWallets, setAvailableWallets] = useState<WalletInfo[]>([]);
 
+  const attempt=useRef(0);
+  useEffect(()=>()=>{attempt.current++;},[]);
   // Scan window.cardano for CIP-30 injected wallets
   function scanWallets(): WalletInfo[] {
-    const cardano = typeof window !== "undefined" ? (window as unknown as { cardano?: Record<string, { name?: string; icon?: string }> }).cardano : undefined;
-    return KNOWN_WALLETS.map((w) => {
-      const injected = cardano?.[w.key];
-      return {
-        key: w.key,
-        name: injected?.name ?? w.name,
-        icon: injected?.icon,
-        isInstalled: Boolean(injected),
-      };
-    });
+    const cardano = (window as unknown as {cardano?:Record<string,{name?:string;icon?:string;enable?:unknown}>}).cardano??{};
+    const detected=Object.entries(cardano).filter(([,w])=>w&&typeof w.enable==="function").map(([key,w])=>({key,name:typeof w.name==="string"?w.name:key,isInstalled:true,storeUrl:KNOWN_WALLETS.find(k=>k.key===key)?.storeUrl}));
+    return [...detected,...KNOWN_WALLETS.filter(w=>!detected.some(d=>d.key===w.key)).map(w=>({...w,isInstalled:false}))];
   }
 
   useEffect(() => {
     setAvailableWallets(scanWallets());
-    const saved = localStorage.getItem("cleantender_wallet");
-    if (saved === "demo") {
-      connect("demo");
-    } else if (saved) {
-      connect(saved).catch(() => localStorage.removeItem("cleantender_wallet"));
-    }
+    const saved = sessionStorage.getItem("cleantender_wallet");
+    // No automatic wallet permission prompt on page load. Reconnect explicitly.
+    if(saved)sessionStorage.removeItem("cleantender_wallet");
   }, []);
 
   async function connect(key: string) {
+    const version=++attempt.current;
+    const owner=sessionStorage.getItem("cleantender_token");
+    const current=()=>version===attempt.current&&owner===sessionStorage.getItem("cleantender_token");
     setIsConnecting(true);
     setError(null);
 
     if (key === "demo") {
-      if (process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGINS !== "true") { setIsConnecting(false); localStorage.removeItem("cleantender_wallet"); return; }
+      if (process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGINS !== "true") { setIsConnecting(false); sessionStorage.removeItem("cleantender_wallet"); return; }
       setIsConnected(true);
       setWalletKey("demo");
       setWalletName(DEMO_WALLET.name);
@@ -114,7 +110,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       setBalanceAda(DEMO_WALLET.balanceAda);
       setIsConnecting(false);
       setIsModalOpen(false);
-      localStorage.setItem("cleantender_wallet", "demo");
+      sessionStorage.setItem("cleantender_wallet", "demo");
       return;
     }
 
@@ -141,6 +137,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       }
 
       const formatted = formatCardanoAddress(rawAddress);
+      if(!formatted?.startsWith("addr_test1"))throw new Error("Use a Cardano Preprod payout address.");
       let net = "Cardano testnet (network not verified)";
       if (api.getNetworkId) {
         const netId = await api.getNetworkId();
@@ -148,9 +145,10 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
         net = "Cardano testnet (select Preprod in wallet)";
       }
 
+      if(!current())return;
       setIsConnected(true);
       setWalletKey(key);
-      const wInfo = KNOWN_WALLETS.find((w) => w.key === key);
+      const wInfo = scanWallets().find((w) => w.key === key);
       setWalletName(wInfo ? wInfo.name : key);
       setAddress(formatted);
       setNetwork(net);
@@ -160,24 +158,26 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       } catch {
         balance = null;
       }
+      if(!current())return;
       setBalanceAda(formatAda(balance));
       setIsModalOpen(false);
-      localStorage.setItem("cleantender_wallet", key);
+      sessionStorage.setItem("cleantender_wallet", key);
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Failed to connect wallet.");
+      if(current())setError(err instanceof Error ? err.message : typeof err==="object"&&err&&"info" in err?String(err.info):"Failed to connect wallet.");
       throw err;
     } finally {
-      setIsConnecting(false);
+      if(current())setIsConnecting(false);
     }
   }
 
   function disconnect() {
+    attempt.current++;setIsConnecting(false);setError(null);setIsModalOpen(false);
     setIsConnected(false);
     setWalletKey(null);
     setWalletName(null);
     setAddress(null);
     setBalanceAda("0");
-    localStorage.removeItem("cleantender_wallet");
+    sessionStorage.removeItem("cleantender_wallet");
   }
 
   const shortAddress = address ? `${address.slice(0, 10)}…${address.slice(-6)}` : "";

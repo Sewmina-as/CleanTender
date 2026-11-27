@@ -56,10 +56,10 @@ export default function RegisterPage() {
   return (
     <>
     <SiteHeader />
-    <main className="container page page-narrow">
+    <main className="container page page-narrow auth-page">
       <PageHeader title="Create CleanTender Account" intro="Register as a vendor. Buyer, auditor and administrator accounts are provisioned by an administrator." />
 
-      <form onSubmit={onSubmit} className="form" noValidate>
+      <div className="auth-grid"><section className="auth-card"><span className="dash-kicker">SUPPLIER REGISTRATION</span><h2>Join the marketplace.</h2><form onSubmit={onSubmit} className="form" noValidate>
         <label className="field">
           Full Name
           <input
@@ -81,7 +81,7 @@ export default function RegisterPage() {
         <label className="field">
           Email address
           <input
-            type="email"
+            type="email" autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="e.g. name@agency.gov"
@@ -91,7 +91,7 @@ export default function RegisterPage() {
         <label className="field">
           Password
           <input
-            type="password"
+            type="password" autoComplete="new-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="At least 12 characters"
@@ -122,7 +122,7 @@ export default function RegisterPage() {
 
       <p className="muted sm" style={{ marginTop: 24 }}>
         Already have an account? <Link href="/login" className="link sm">Sign in here</Link>
-      </p>
+      </p></section><aside className="auth-side"><div className="auth-side-top"><span className="dash-kicker">FOR SUPPLIERS</span><h2>Compete with confidence.</h2><p>Find opportunities, protect your bid price during bidding and follow payments after approval.</p></div><div className="auth-side-details"><h3>What happens next?</h3><ol><li>1. Create your account.</li><li>2. Find a relevant tender.</li><li>3. Connect a testnet payout wallet and save your bid receipt.</li></ol><p>Do not provide a wallet recovery phrase or use real funds.</p><Link className="auth-guide" href="/help">Registration help →</Link></div></aside></div>
     </main>
     </>
   );

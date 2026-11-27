@@ -1,88 +1,9 @@
 "use client";
-import { useState } from "react";
-import { useWallet } from "@/lib/walletContext";
-
-export default function WalletButton() {
-  const { isConnected, shortAddress, walletName, balanceAda, walletKey, openModal, disconnect } = useWallet();
-  const [dropdownOpen, setDropdownOpen] = useState(false);
-
-  if (!isConnected) {
-    return (
-      <button
-        type="button"
-        className="btn btn-sm"
-        onClick={openModal}
-        style={{ border: 0, cursor: "pointer" }}
-      >
-        Connect Wallet
-      </button>
-    );
-  }
-
-  return (
-    <div style={{ position: "relative", display: "inline-block" }}>
-      <button
-        type="button"
-        onClick={() => setDropdownOpen(!dropdownOpen)}
-        style={{
-          display: "flex",
-          alignItems: "center",
-          gap: 10,
-          padding: "6px 14px",
-          borderRadius: 99,
-          border: "1.5px solid rgba(46,42,92,.18)",
-          background: "#fff",
-          color: "var(--ink)",
-          fontSize: ".78rem",
-          fontWeight: 700,
-          cursor: "pointer",
-        }}
-      >
-        <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#10b981" }} />
-        <span>{walletKey === "demo" ? "Display only" : shortAddress}</span>
-        <span className="pill2 approved" style={{ padding: "1px 8px" }}>
-          {walletKey === "demo" ? "Demo" : `${balanceAda} ₳`}
-        </span>
-      </button>
-
-      {dropdownOpen && (
-        <div
-          className="card"
-          style={{
-            position: "absolute",
-            top: "calc(100% + 8px)",
-            right: 0,
-            width: 240,
-            padding: 14,
-            zIndex: 60,
-            boxShadow: "0 10px 30px rgba(0,0,0,0.15)",
-          }}
-        >
-          <div style={{ marginBottom: 10, paddingBottom: 8, borderBottom: "1px solid rgba(46,42,92,.08)" }}>
-            <span className="eyebrow" style={{ display: "block" }}>Connected Wallet</span>
-            <b style={{ fontSize: ".88rem" }}>{walletName}</b>
-          </div>
-          <button
-            type="button"
-            className="link sm"
-            onClick={() => {
-              disconnect();
-              setDropdownOpen(false);
-            }}
-            style={{
-              color: "#dc2626",
-              border: 0,
-              background: "none",
-              cursor: "pointer",
-              padding: 0,
-              width: "100%",
-              textAlign: "left",
-            }}
-          >
-            Disconnect Wallet
-          </button>
-        </div>
-      )}
-    </div>
-  );
+import {useState,useEffect,useRef} from "react";
+import {useWallet} from "@/lib/walletContext";
+import UiIcon from "./UiIcon";
+export default function WalletButton(){const {isConnected,shortAddress,address,walletName,balanceAda,network,openModal,disconnect}=useWallet();const [open,setOpen]=useState(false);const [copy,setCopy]=useState("");const ref=useRef<HTMLDivElement>(null);
+ useEffect(()=>{const out=(e:PointerEvent)=>{if(ref.current&&!ref.current.contains(e.target as Node))setOpen(false);};const key=(e:KeyboardEvent)=>{if(e.key==="Escape")setOpen(false);};document.addEventListener("pointerdown",out);document.addEventListener("keydown",key);return()=>{document.removeEventListener("pointerdown",out);document.removeEventListener("keydown",key);};},[]);
+ if(!isConnected)return <button className="wallet-trigger" type="button" aria-label="Connect payout wallet" onClick={openModal}><UiIcon name="wallet"/><span>Connect wallet</span></button>;
+ return <div className="account-menu-wrap" ref={ref}><button className="wallet-trigger connected" type="button" onClick={()=>setOpen(v=>!v)} aria-expanded={open} aria-label="Connected wallet details"><UiIcon name="wallet"/><span>{balanceAda} ADA</span></button>{open&&<div className="account-dropdown wallet-dropdown"><div className="account-summary"><span className="dash-kicker">PAYOUT WALLET</span><b>{walletName}</b><small>{network}</small><small title={address??undefined}>{shortAddress}</small></div>{address&&<button type="button" onClick={async()=>{try{await navigator.clipboard.writeText(address);setCopy("Address copied");}catch{setCopy("Could not copy address");}}}>Copy address <UiIcon name="receipts" size={17}/></button>}{copy&&<p role="status" className="muted">{copy}</p>}<button className="signout-action" type="button" onClick={()=>{disconnect();setOpen(false);setCopy("");}}>Disconnect wallet</button></div>}</div>;
 }

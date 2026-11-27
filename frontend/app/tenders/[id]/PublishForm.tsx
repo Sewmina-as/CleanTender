@@ -144,15 +144,15 @@ export default function PublishForm({
           </p>
 
           {busy ? (
-            <div className="callout info" role="status" style={{ display: "grid", gap: 6 }}>
+            <div className="operation-banner" role="status"><div className="operation-spinner" aria-hidden="true"/><div>
               <b>{open.state === "queued" ? "Starting…" : "Working on it…"}</b>
               <ol style={{ margin: 0, paddingLeft: 18 }}>
                 {requireChainIds && <li>Deploy the sealed-bid contract on Midnight</li>}
                 <li>Lock the budget in the Cardano escrow</li>
                 <li>Open bidding</li>
               </ol>
-              <span className="sm">This page updates by itself.</span>
-            </div>
+              <span className="sm">This page updates by itself. Do not submit again while an operation is running.</span>
+            </div></div>
           ) : (
             <>
               {open.state === "failed" && (

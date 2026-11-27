@@ -20,7 +20,7 @@ export default function AccountControls() {
           Sign in
         </Link>
         <Link href="/register" className="btn btn-sm">
-          Register
+          Join as vendor
         </Link>
       </div>
     );
@@ -29,7 +29,7 @@ export default function AccountControls() {
   return (
     <div className="nav-actions">
       <UserNav />
-      {(user.role === "buyer" || user.role === "vendor") && <WalletButton />}
+      {(user.role === "vendor") && <WalletButton />}
     </div>
   );
 }

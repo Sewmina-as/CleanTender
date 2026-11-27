@@ -71,57 +71,15 @@ export default function LoginPage() {
   return (
     <>
     <SiteHeader />
-    <main className="container page page-narrow">
+    <main className="container page page-narrow auth-page">
       <PageHeader title="Sign In to CleanTender" intro="Sign in with your account. CleanTender automatically opens your assigned workspace." />
 
-      {/* 1-Click Demo Profiles for Judges */}
-      {demoEnabled && <div className="card" style={{ padding: "20px 24px", marginBottom: 28, border: "1.5px solid var(--o1)" }}>
-        <span className="eyebrow" style={{ display: "block", marginBottom: 10 }}>
-          Development-only demo accounts
-        </span>
-        <div style={{ display: "grid", gap: 10 }}>
-          {DEMO_LOGINS.map((demo) => (
-            <button
-              key={demo.email}
-              type="button"
-              disabled={loading}
-              onClick={() => handleLogin(demo.email, "CleanTender2026!")}
-              style={{
-                display: "flex",
-                alignItems: "center",
-                justifyContent: "space-between",
-                padding: "12px 16px",
-                border: "1px solid rgba(46,42,92,.12)",
-                borderRadius: 10,
-                background: "#fff",
-                cursor: "pointer",
-                textAlign: "left",
-                transition: "border-color .2s ease",
-              }}
-              onMouseEnter={(e) => (e.currentTarget.style.borderColor = "var(--o2)")}
-              onMouseLeave={(e) => (e.currentTarget.style.borderColor = "rgba(46,42,92,.12)")}
-            >
-              <div>
-                <b style={{ fontSize: ".88rem", display: "block" }}>
-                  {demo.icon} {demo.label}
-                </b>
-                <small className="muted" style={{ fontSize: ".72rem" }}>
-                  {demo.sub}
-                </small>
-              </div>
-              <span className="pill2 approved" style={{ fontSize: ".64rem" }}>
-                Sign In
-              </span>
-            </button>
-          ))}
-        </div>
-      </div>}
-
+      <div className="auth-grid"><section className="auth-card"><span className="dash-kicker">YOUR ACCOUNT</span><h2>Welcome back.</h2><p className="muted">Access the workspace assigned to your account.</p>
       <form onSubmit={onSubmit} className="form" style={{ marginTop: 0 }} noValidate>
         <label className="field">
           Email address
           <input
-            type="email"
+            type="email" autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
             placeholder="e.g. buyer@health.gov"
@@ -131,7 +89,7 @@ export default function LoginPage() {
         <label className="field">
           Password
           <input
-            type="password"
+            type="password" autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
@@ -150,9 +108,7 @@ export default function LoginPage() {
         </button>
       </form>
 
-      <p className="muted sm" style={{ marginTop: 24 }}>
-        Don&apos;t have an account? <Link href="/register" className="link sm">Register here</Link>
-      </p>
+      <p className="auth-bottom">New supplier? <Link href="/register" className="dash-link">Create vendor account</Link></p></section><aside className="auth-side"><div className="auth-side-top"><span className="dash-kicker">CLEAN TENDER / TESTNET</span><h2>One account. One clear workspace.</h2><p>Buyers manage procurement, vendors compete, auditors review payments, and administrators operate the platform.</p></div>{demoEnabled&&<div className="demo-list"><h3>Explore demo profiles</h3>{error&&<p className="err" role="alert">{error}</p>}<p>Local demonstration only. Each profile opens its own workspace.</p>{DEMO_LOGINS.map(demo=><button type="button" className="demo-profile" key={demo.email} disabled={loading} onClick={()=>handleLogin(demo.email,"CleanTender2026!")}><span className={`account-avatar role-${demo.role}`}>{demo.role.slice(0,1).toUpperCase()}</span><span><b>{demo.label}</b><small>{demo.sub}</small></span><strong>Sign in →</strong></button>)}</div>}<Link className="auth-guide" href="/guide">Understand how CleanTender works →</Link></aside></div>
     </main>
     </>
   );

@@ -33,6 +33,7 @@ export type Bid = {
   bidder_key: string;
   commitment: string;
   revealed_amount?: number | null;
+  revealed_at?: string | null;
 };
 
 export type TenderDocument = {
@@ -54,7 +55,7 @@ export type NewTender = {
 };
 
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
-  const token = typeof window !== "undefined" ? localStorage.getItem("cleantender_token") : null;
+  const token = typeof window !== "undefined" ? sessionStorage.getItem("cleantender_token") : null;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
@@ -74,6 +75,10 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       : "Request outcome unknown. Refresh the record before retrying; it may already have been accepted.");
   }
   if (!res.ok) {
+    if(res.status===401&&token&&typeof window!=="undefined"&&sessionStorage.getItem("cleantender_token")===token){
+      for(const key of ["cleantender_token","cleantender_user","cleantender_wallet"])sessionStorage.removeItem(key);
+      window.location.replace("/login");
+    }
     let message = res.statusText;
     try {
       const body = await res.json();
@@ -177,12 +182,12 @@ export const updateTender = (id: number, data: Omit<NewTender,"auto_publish">) =
 
 export async function uploadTenderDocument(id: number, file: File): Promise<TenderDocument> {
   const data = new FormData(); data.append("file",file);
-  const token = localStorage.getItem("cleantender_token");
+  const token = sessionStorage.getItem("cleantender_token");
   const res = await fetch(`${API_URL}/tenders/${id}/documents`, {method:"POST",body:data,headers:token?{Authorization:`Bearer ${token}`}:{}});
   if (!res.ok) { const body = await res.json().catch(()=>null); throw new Error(body?.error?.message ?? `Upload failed (${res.status})`); }
   return res.json();
 }
 
-export const authHeaders = (): Record<string,string> => {const token=typeof window!=="undefined"?localStorage.getItem("cleantender_token"):null;return token?{Authorization:`Bearer ${token}`}:{}};
+export const authHeaders = (): Record<string,string> => {const token=typeof window!=="undefined"?sessionStorage.getItem("cleantender_token"):null;return token?{Authorization:`Bearer ${token}`}:{}};
 export const refreshTender = () => window.dispatchEvent(new Event("cleantender:refresh-tender"));
 export async function downloadDocument(id:number,filename:string){const res=await fetch(`${API_URL}/documents/${id}/download`,{headers:authHeaders()});if(!res.ok)throw new Error(`Download failed (${res.status})`);const url=URL.createObjectURL(await res.blob());const a=document.createElement("a");a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}

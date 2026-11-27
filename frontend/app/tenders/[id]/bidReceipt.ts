@@ -17,7 +17,7 @@ export type BidReceipt = {
   placedAt: string;
 };
 
-const storageKey = (tenderId: number) => {const user=JSON.parse(window.localStorage.getItem("cleantender_user")||"null");if(!user||user.role!=="vendor")throw new Error("Vendor sign-in required");return `cleantender:bid-receipt:user:${user.id}:${tenderId}`;};
+const storageKey = (tenderId: number) => {const user=JSON.parse(window.sessionStorage.getItem("cleantender_user")||"null");if(!user||user.role!=="vendor")throw new Error("Vendor sign-in required");return `cleantender:bid-receipt:user:${user.id}:${tenderId}`;};
 
 export function randomSecret(): string {
   const bytes = new Uint8Array(32);
@@ -93,7 +93,7 @@ export function downloadReceipt(receipt: BidReceipt) {
 export async function postJson<T>(url: string, body: unknown): Promise<T> {
   let token: string | null = null;
   try {
-    token = window.localStorage.getItem("cleantender_token");
+    token = window.sessionStorage.getItem("cleantender_token");
   } catch {
     /* storage blocked */
   }

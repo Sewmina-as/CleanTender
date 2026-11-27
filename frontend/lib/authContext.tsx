@@ -1,5 +1,5 @@
 "use client";
-import React, { createContext, useContext, useEffect, useState } from "react";
+import React, { createContext, useContext, useEffect, useState, useRef } from "react";
 
 export type UserRole = "buyer" | "vendor" | "auditor" | "admin";
 
@@ -38,19 +38,25 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const [token, setToken] = useState<string | null>(null);
   const [isLoading, setIsLoading] = useState(true);
 
+  // Session data is tab-scoped; private bid receipts remain separately keyed by vendor ID.
+  const generation=useRef(0);
   useEffect(() => {
-    const savedToken = localStorage.getItem("cleantender_token");
-    if (!savedToken) { setIsLoading(false); return; }
-    let active = true;
+    for(const key of ["cleantender_token","cleantender_user","cleantender_wallet"]) localStorage.removeItem(key);
+    const savedToken = sessionStorage.getItem("cleantender_token");
+    if (!savedToken) { sessionStorage.removeItem("cleantender_user");sessionStorage.removeItem("cleantender_wallet");setIsLoading(false); return; }
+    let active = true;const version=generation.current;
     fetch(`${API_URL}/auth/me`, {headers:{Authorization:`Bearer ${savedToken}`},cache:"no-store"})
       .then(async res => { if (!res.ok) throw new Error("Session unavailable"); return res.json() as Promise<User>; })
-      .then(u => { if(active){setUser(u);setToken(savedToken);localStorage.setItem("cleantender_user",JSON.stringify(u));} })
-      .catch(() => { if(active){localStorage.removeItem("cleantender_token");localStorage.removeItem("cleantender_user");} })
-      .finally(() => {if(active)setIsLoading(false);});
+      .then(u => { if(active&&version===generation.current){setUser(u);setToken(savedToken);sessionStorage.setItem("cleantender_user",JSON.stringify(u));} })
+      .catch(() => { if(active&&version===generation.current){sessionStorage.removeItem("cleantender_token");sessionStorage.removeItem("cleantender_user");sessionStorage.removeItem("cleantender_wallet");} })
+      .finally(() => {if(active&&version===generation.current)setIsLoading(false);});
     return () => {active=false;};
   }, []);
 
+  useEffect(()=>{const restored=(event:PageTransitionEvent)=>{if(event.persisted)window.location.reload();};window.addEventListener("pageshow",restored);return()=>window.removeEventListener("pageshow",restored);},[]);
+
   async function login(email: string, password: string): Promise<User> {
+    const version=++generation.current;
     const res = await fetch(`${API_URL}/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -63,10 +69,13 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const data = await res.json();
+    if(version!==generation.current)throw new Error("Session changed. Please try again.");
+    setIsLoading(false);
+    sessionStorage.removeItem("cleantender_wallet");
     setToken(data.access_token);
     setUser(data.user);
-    localStorage.setItem("cleantender_token", data.access_token);
-    localStorage.setItem("cleantender_user", JSON.stringify(data.user));
+    sessionStorage.setItem("cleantender_token", data.access_token);
+    sessionStorage.setItem("cleantender_user", JSON.stringify(data.user));
     return data.user;
   }
 
@@ -78,6 +87,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     organization?: string;
     wallet_address?: string;
   }): Promise<User> {
+    const version=++generation.current;
     const res = await fetch(`${API_URL}/auth/register`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -97,23 +107,30 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     }
 
     const data = await res.json();
+    if(version!==generation.current)throw new Error("Session changed. Please try again.");
+    setIsLoading(false);
+    sessionStorage.removeItem("cleantender_wallet");
     setToken(data.access_token);
     setUser(data.user);
-    localStorage.setItem("cleantender_token", data.access_token);
-    localStorage.setItem("cleantender_user", JSON.stringify(data.user));
+    sessionStorage.setItem("cleantender_token", data.access_token);
+    sessionStorage.setItem("cleantender_user", JSON.stringify(data.user));
     return data.user;
   }
 
   function logout() {
+    generation.current++;
+    sessionStorage.removeItem("cleantender_wallet");
     setToken(null);
     setUser(null);
-    localStorage.removeItem("cleantender_token");
-    localStorage.removeItem("cleantender_user");
+    sessionStorage.removeItem("cleantender_token");
+    sessionStorage.removeItem("cleantender_user");
+    // Discard the Next.js client cache and any in-flight private UI state.
+    window.location.replace("/login");
   }
 
   return (
     <AuthContext.Provider value={{ user, token, isLoading, login, register, logout }}>
-      {children}
+      <React.Fragment key={`${user?.id??"guest"}:${user?.role??"guest"}`}>{children}</React.Fragment>
     </AuthContext.Provider>
   );
 }

@@ -1,5 +1,8 @@
 "use client";
 import { useState } from "react";
+import Link from "next/link";
+import RoleHelp from "../../components/RoleHelp";
+import UiIcon from "../../components/UiIcon";
 import { useRouter } from "next/navigation";
 import { createTender } from "@/lib/api";
 import { useAuth } from "@/lib/authContext";
@@ -22,7 +25,7 @@ const localDate = (minutes: number) => {
 
 export default function NewTenderPage() {
   const router = useRouter();
-  const { user } = useAuth();
+  const { user, isLoading } = useAuth();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
   const [category, setCategory] = useState("construction");
@@ -40,9 +43,11 @@ export default function NewTenderPage() {
   async function onSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    if (user?.role !== "buyer") return setError("Sign in as a buyer to create a tender.");
     if (title.trim().length < 3) return setError("Give the tender a title (at least 3 characters).");
     if (!Number.isSafeInteger(budgetLovelace) || budgetLovelace <= 0) return setError("Enter a budget above 0.");
     if (!biddingEnd || !revealEnd) return setError("Choose both deadlines.");
+    if (new Date(biddingEnd).getTime() <= Date.now()) return setError("The bidding deadline must be in the future.");
     if (new Date(revealEnd) <= new Date(biddingEnd)) return setError("The reveal deadline must be after the bidding deadline.");
     if (milestones.some(m => !Number.isSafeInteger(toLovelace(m)))) return setError("Use valid ADA amounts with up to six decimal places.");
     const parts = milestones.filter((m) => toLovelace(m) > 0);
@@ -71,24 +76,15 @@ export default function NewTenderPage() {
   return (
     <>
     <SiteHeader />
-    <main className="container page">
+    <main className="container page create-page">
       <PageHeader
         back={{ href: "/tenders", label: "Tenders" }}
         title="New tender"
         intro="Set the budget, the two deadlines and how the money is paid out by milestone."
       />
 
-      {!user && (
-        <div className="callout info" style={{ marginBottom: 20 }}>
-          <a className="link" href="/login">Sign in</a> as a buyer to publish a tender.
-        </div>
-      )}
-      {user && user.role !== "buyer" && user.role !== "admin" && (
-        <div style={{ background: "rgba(255,176,58,.15)", border: "1px solid var(--o1)", padding: "12px 16px", borderRadius: 8, marginBottom: 20, fontSize: ".84rem" }}>
-          ℹ You are currently signed in as a <b>{user.role}</b>. Only registered <b>Buyers (Procurement Entities)</b> publish government tenders.
-        </div>
-      )}
-
+      {isLoading?<div className="dash-skeleton" aria-label="Checking account"/>:user?.role!=="buyer"?<section className="dash-panel"><h2>Buyer access required</h2><p>Only buyers create procurement opportunities. {user?"Switch to a buyer account to continue.":"Sign in with your buyer account."}</p><Link className="btn" href={user?`/dashboard/${user.role}`:"/login"}>{user?"Return to my workspace":"Sign in"}</Link></section>:null}
+      {user?.role === "buyer" && <RoleHelp role="buyer" compact/>}
       {user?.role === "buyer" && <div className="callout info" style={{marginBottom: 20}}>
         <b>Need a sample for the hackathon?</b> Fill a fresh example tender; this does not publish or spend anything until you submit.
         <p><button type="button" className="dash-secondary" onClick={() => {
@@ -98,7 +94,8 @@ export default function NewTenderPage() {
           setBiddingEnd(localDate(45)); setRevealEnd(localDate(85)); setAutoPublish(false); setError("");
         }}>Fill example draft</button></p>
       </div>}
-      <form onSubmit={onSubmit} className="form" noValidate>
+      {user?.role==="buyer"&&<form onSubmit={onSubmit} className="form create-form" noValidate>
+        <div className="form-stage"><span>01</span><div><h2>Describe the work</h2><p>Help suppliers understand what you need.</p></div></div>
         <label className="field">Title
           <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} />
         </label>
@@ -117,6 +114,7 @@ export default function NewTenderPage() {
             <input inputMode="decimal" value={budget} onChange={(e) => setBudget(e.target.value)} placeholder="10" />
           </label>
         </div>
+        <div className="form-stage"><span>02</span><div><h2>Set the deadlines</h2><p>Allow enough time for suppliers to bid and reveal. Times are in your device’s local time zone.</p></div></div>
         <div className="row2">
           <label className="field">Bidding closes
             <input type="datetime-local" value={biddingEnd} onChange={(e) => setBiddingEnd(e.target.value)} />
@@ -126,37 +124,39 @@ export default function NewTenderPage() {
           </label>
         </div>
 
+        <div className="form-stage"><span>03</span><div><h2>Plan the payments</h2><p>Split the budget into amounts paid after work is approved.</p></div></div>
         <fieldset className="field" style={{ border: 0, padding: 0 }}>
           <legend>Milestones (ADA)</legend>
           {milestones.map((m, i) => (
-            <input
-              key={i}
+            <div className="milestone-input" key={i}><input
               inputMode="decimal"
               aria-label={`Milestone ${i + 1}`}
               value={m}
               placeholder={`Milestone ${i + 1}`}
               onChange={(e) => setMilestones(milestones.map((x, j) => (j === i ? e.target.value : x)))}
-            />
+            /><button type="button" className="dash-secondary" disabled={milestones.length<=1} onClick={()=>setMilestones(milestones.filter((_,j)=>j!==i))} aria-label={`Remove milestone ${i+1}`}>Remove</button></div>
           ))}
           <button
             type="button"
-            className="link"
-            style={{ justifySelf: "start", background: "none", border: 0, cursor: "pointer" }}
+            className="dash-secondary"
+            style={{ justifySelf: "start" }}
             onClick={() => setMilestones([...milestones, ""])}
           >
-            + Add milestone
+            <UiIcon name="plus" size={18}/> Add milestone
           </button>
           <small className="muted">
             Total {(total / 1_000_000).toLocaleString()} of {(budgetLovelace / 1_000_000).toLocaleString()} ADA
           </small>
         </fieldset>
 
-        <label><input type="checkbox" checked={autoPublish} onChange={e => setAutoPublish(e.target.checked)} /> Automatically assign an auditor, deploy the contract and fund escrow from the platform testnet wallet when created</label>
+        <div className="form-stage"><span>04</span><div><h2>Review and create</h2><p>Save a draft or request automatic publication.</p></div></div>
+        <div className="create-summary"><span>Budget <b>{Number.isFinite(budgetLovelace)?(budgetLovelace/1e6).toLocaleString():"—"} ADA</b></span><span>Milestones <b>{Number.isFinite(total)?(total/1e6).toLocaleString():"—"} ADA</b></span><span className={budgetLovelace>0&&total===budgetLovelace?"summary-ok":"summary-neutral"}>{budgetLovelace>0&&total===budgetLovelace?"Amounts match":"Amounts must match"}</span></div>
+        <label className="create-check"><input type="checkbox" checked={autoPublish} onChange={e => setAutoPublish(e.target.checked)} /> <span><b>Open automatically after creation</b><small>Assign an auditor, deploy the bidding contract and lock testnet funds from the platform wallet.</small></span></label>
         {error && <p role="alert" className="err">{error}</p>}
         <button className="btn" type="submit" disabled={saving} style={{ border: 0, cursor: "pointer", justifySelf: "start" }}>
-          {saving ? "Creating…" : "Create tender"}
+          {saving ? "Creating…" : autoPublish?"Create and request opening":"Save tender draft"}
         </button>
-      </form>
+      </form>}
     </main>
     </>
   );
