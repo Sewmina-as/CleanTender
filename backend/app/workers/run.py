@@ -18,14 +18,15 @@ failed row in relay_jobs or call POST /admin/tenders/{id}/relay to queue a fresh
 import logging
 import time
 
-from sqlalchemy import select
+from sqlalchemy import select, text
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, engine
 from app.models.relay_job import RelayJob
+from app.models.midnight_job import MidnightJob
 from app.models.tender import Tender
-from app.services import auto_open, cardano, chain_sync, midnight, midnight_sync, relayer
+from app.services import auto_open, cardano, chain_actions, midnight_jobs, chain_sync, midnight, midnight_sync, relayer
 from app.services import tender_lifecycle as lifecycle
 
 log = logging.getLogger("worker")
@@ -52,6 +53,8 @@ def step_create_jobs(db: Session) -> None:
 
 def step_run_jobs(db: Session) -> None:
     relayer.fail_stale_running_jobs(db)
+    if auto_open.active() or chain_actions.active() or midnight_jobs.active():
+        return
     # process_pending_jobs runs at most a small batch per loop, so one slow chain cannot block
     # the milestone sync for long.
     for outcome in relayer.process_pending_jobs(db):
@@ -118,8 +121,41 @@ def step_auto_open(db: Session) -> None:
     auto_open.step(db)
 
 
+def step_auto_payments(db: Session) -> None:
+    if not settings.auto_settle:
+        return
+    ids = db.scalars(select(Tender.id).where(Tender.status == "awarded", Tender.escrow_version == 2)).all()
+    for tender_id in ids:
+        try:
+            tender = lifecycle.get_tender(db, tender_id, lock=True)
+            if tender.status != "awarded" or chain_actions.state_of(db, tender, "release").state != "idle":
+                db.rollback()
+                continue
+            next_milestone = next((m for m in tender.milestones if m.status != "released"), None)
+            if next_milestone and next_milestone.status == "approved" and next_milestone.auditor_approved_at and chain_actions.enabled("release"):
+                chain_actions.request_release(db, tender, next_milestone.position)
+            else:
+                db.rollback()
+        except Exception:
+            db.rollback()
+            log.exception("Cannot queue payment for tender %s", tender_id)
+
+
+def step_chain_actions(db: Session) -> None:
+    """Start / collect "Cancel & refund" and "Pay on Cardano" runs. Never blocks the loop."""
+    chain_actions.step(db)
+
+
+def step_midnight_jobs(db: Session) -> None:
+    """Send browser-sealed bids and reveals to Midnight, one at a time. Never blocks the loop."""
+    midnight_jobs.step(db)
+
+
 STEPS = (
+    step_midnight_jobs,
     step_auto_open,
+    step_auto_payments,
+    step_chain_actions,
     step_open_to_reveal,
     step_sync_midnight_bids,
     step_create_jobs,
@@ -146,9 +182,17 @@ def main() -> None:
         settings.worker_interval_seconds,
         settings.winner_source,
     )
+    with engine.connect() as guard:
+        if engine.dialect.name == "postgresql" and not guard.execute(text("SELECT pg_try_advisory_lock(634780112)")).scalar():
+            raise SystemExit("Another CleanTender worker is running.")
+        _run_forever()
+
+def _run_forever() -> None:
     with SessionLocal() as db:
         recover_interrupted(db)
         auto_open.recover_interrupted(db)
+        chain_actions.recover_interrupted(db)
+        midnight_jobs.recover_interrupted(db)
     try:
         while True:
             run_once()

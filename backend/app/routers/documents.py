@@ -5,12 +5,12 @@ from fastapi.responses import FileResponse
 from sqlalchemy import select
 from sqlalchemy.orm import Session
 
-from app.core.errors import NotFoundError
-from app.core.security import Principal, ensure_can_manage, require_buyer
+from app.core.errors import NotFoundError, ConflictError
+from app.core.security import ensure_can_view, get_principal, Principal, ensure_can_manage, require_buyer
 from app.db.session import get_db
 from app.models.document import Document
 from app.schemas.document import DocumentOut
-from app.services import storage
+from app.services import storage, auto_open
 from app.services import tender_lifecycle as lifecycle
 
 router = APIRouter(tags=["documents"])
@@ -24,8 +24,10 @@ def upload_document(
     file: Annotated[UploadFile, File()],
     who: Annotated[Principal, Depends(require_buyer)],
 ) -> Document:
-    tender = lifecycle.get_tender(db, tender_id)  # 404 before any bytes are stored
+    tender = lifecycle.get_tender(db, tender_id, lock=True)  # 404 before any bytes are stored
     ensure_can_manage(who, tender.creator_id)
+    if tender.status != "draft" or auto_open.state_of(db, tender).state != "idle":
+        raise ConflictError("documents_frozen", "Tender documents can only be added to an editable draft before automatic opening.")
     stored = storage.save_upload(file.file, file.filename)
     doc = Document(
         tender_id=tender_id,
@@ -47,17 +49,18 @@ def upload_document(
 
 
 @router.get("/tenders/{tender_id}/documents", response_model=list[DocumentOut])
-def list_documents(tender_id: int, db: DbSession) -> list[Document]:
-    lifecycle.get_tender(db, tender_id)
+def list_documents(tender_id: int, db: DbSession, who: Annotated[Principal, Depends(get_principal)]) -> list[Document]:
+    ensure_can_view(who, lifecycle.get_tender(db, tender_id))
     stmt = select(Document).where(Document.tender_id == tender_id).order_by(Document.id)
     return list(db.scalars(stmt).all())
 
 
 @router.get("/documents/{document_id}/download")
-def download_document(document_id: int, db: DbSession) -> FileResponse:
+def download_document(document_id: int, db: DbSession, who: Annotated[Principal, Depends(get_principal)]) -> FileResponse:
     doc = db.get(Document, document_id)
     if doc is None:
         raise NotFoundError("Document")
+    ensure_can_view(who, lifecycle.get_tender(db, doc.tender_id))
     path = storage.resolve_path(doc.storage_path)  # built from our own stored name only
     if not path.is_file():
         raise NotFoundError("File")

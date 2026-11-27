@@ -179,7 +179,7 @@ def ensure_can_manage(principal: "Principal", creator_id: int | None) -> None:
     """Admins manage every tender; a buyer manages the tenders they created."""
     if principal.role == "admin":
         return
-    if principal.role == "buyer" and (creator_id is None or creator_id == principal.user_id):
+    if principal.role == "buyer" and creator_id == principal.user_id:
         return
     raise AppError(403, "forbidden", "Only the buyer who created this tender (or an admin) can do this")
 
@@ -188,3 +188,9 @@ require_admin = require_roles("admin")
 require_buyer = require_roles("buyer", "admin")
 require_vendor = require_roles("vendor", "admin")
 require_auditor = require_roles("auditor", "admin")
+
+
+def ensure_can_view(principal: Principal, tender) -> None:
+    """Drafts are private until publication."""
+    if tender.status == "draft":
+        ensure_can_manage(principal, tender.creator_id)

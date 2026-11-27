@@ -1,3 +1,4 @@
+from app.core.security import Principal, ensure_can_view, get_principal
 from typing import Annotated, Literal
 
 from fastapi import APIRouter, Depends, Query
@@ -16,11 +17,12 @@ router = APIRouter(tags=["events"])
 def list_events(
     tender_id: int,
     db: Annotated[Session, Depends(get_db)],
+    who: Annotated[Principal, Depends(get_principal)],
     chain: Literal["cardano", "midnight"] | None = None,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> list[ChainEvent]:
-    lifecycle.get_tender(db, tender_id)
+    ensure_can_view(who, lifecycle.get_tender(db, tender_id))
     stmt = select(ChainEvent).where(ChainEvent.tender_id == tender_id)
     if chain:
         stmt = stmt.where(ChainEvent.chain == chain)

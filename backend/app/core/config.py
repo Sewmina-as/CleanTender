@@ -1,3 +1,4 @@
+from pydantic import field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -5,6 +6,16 @@ class Settings(BaseSettings):
     model_config = SettingsConfigDict(env_file=".env", extra="ignore")
 
     database_url: str
+
+    @field_validator("database_url", mode="before")
+    @classmethod
+    def use_psycopg3(cls, value):
+        # Hosted Postgres usually supplies a plain postgresql:// URL. This project installs psycopg 3.
+        if isinstance(value, str):
+            for prefix in ("postgresql://", "postgres://"):
+                if value.startswith(prefix):
+                    return "postgresql+psycopg://" + value[len(prefix):]
+        return value
     # "development" seeds the demo accounts; anything else (e.g. "production") does not.
     app_env: str = "development"
     cors_origins: str = "http://localhost:3000"
@@ -30,6 +41,9 @@ class Settings(BaseSettings):
     blockfrost_base_url: str = "https://cardano-preprod.blockfrost.io/api/v0"
 
     worker_interval_seconds: int = 30
+    auditor_user_id: int = 0
+    auto_settle: bool = True
+    reveal_finality_grace_seconds: int = 120
 
     # Where the relayer gets the winner from when the reveal window closes:
     #   "database" - lowest valid bid revealed through POST /tenders/{id}/bids/reveal (default)
@@ -42,12 +56,25 @@ class Settings(BaseSettings):
     midnight_sync_interval_seconds: int = 120
     # Database mode only: publish may fill in placeholder escrow / contract ids for demos.
     # Midnight mode never allows them, because the reader needs a real deployed contract.
-    allow_placeholder_chain_refs: bool = True
+    allow_placeholder_chain_refs: bool = False
 
     # One-click "Open bidding": the worker runs this in RELAYER_WORKDIR (blockchain/scripts).
     # Example: node open-tender.mjs {tender}     Empty = the button asks for the ids instead.
     open_tender_command: str = ""
     open_tender_timeout_seconds: int = 1800
+    # Website buttons for Cardano: "Cancel & refund" and "Pay on Cardano" (run in RELAYER_WORKDIR).
+    # Examples:  node --experimental-wasm-modules refund.mjs {escrow_tx}
+    #            node --experimental-wasm-modules release.mjs {prev_tx}
+    refund_command: str = ""
+    # Midnight mode, website bidding (contract v2). Run in RELAYER_READ_WORKDIR. Examples:
+    #   wsl -d Ubuntu -- bash -ic "cd ~/cleantender/midnight-hello && npx tsx scripts/submit-bid.ts {contract} {bidder} {commitment}"
+    #   wsl -d Ubuntu -- bash -ic "cd ~/cleantender/midnight-hello && npx tsx scripts/submit-reveal.ts {contract} {secret} {amount} {payout}"
+    midnight_bid_command: str = ""
+    midnight_reveal_command: str = ""
+    # Website bidding / revealing stops this many minutes before each deadline, so every request
+    # can still reach Midnight in time.
+    midnight_cutoff_minutes: int = 10
+    release_command: str = ""
 
     # Secret that signs login tokens. Set it in production. Falls back to ADMIN_API_KEY, then to a
     # random value per process (tokens then stop working after a restart).
@@ -63,7 +90,7 @@ class Settings(BaseSettings):
 
     @property
     def placeholders_allowed(self) -> bool:
-        return self.allow_placeholder_chain_refs and not self.midnight_mode
+        return self.is_development and self.allow_placeholder_chain_refs and not self.midnight_mode
 
     @property
     def cors_origin_list(self) -> list[str]:

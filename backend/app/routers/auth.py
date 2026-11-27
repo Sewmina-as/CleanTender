@@ -66,6 +66,8 @@ def seed_demo_users_if_empty(db: Session) -> None:
 
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
 def register(user_in: UserCreate, db: DbSession) -> Token:
+    if user_in.role != "vendor":
+        raise AppError(403, "forbidden", "Buyer and auditor accounts must be provisioned by an administrator")
     if user_in.role == "admin":
         raise AppError(403, "forbidden", "Admin accounts cannot be created through sign-up")
     existing = db.scalar(select(User).where(User.email == user_in.email.lower()))

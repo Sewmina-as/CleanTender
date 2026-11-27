@@ -21,7 +21,7 @@ logger = logging.getLogger(__name__)
 TRANSITIONS: dict[str, set[str]] = {
     "draft": {"open", "cancelled"},
     "open": {"reveal", "cancelled"},
-    "reveal": {"awarded"},
+    "reveal": {"awarded", "cancelled"},  # cancelled only when nobody revealed a valid bid
     "awarded": {"completed"},
     "completed": set(),
     "cancelled": set(),
@@ -108,6 +108,8 @@ def _open(db: Session, tender: Tender, escrow_tx: str | None, midnight_contract:
 
 
 def create_tender(db: Session, data: TenderCreate, creator_id: int | None = None) -> Tender:
+    if data.bidding_end <= utcnow():
+        raise _bad("bidding_end must be in the future")
     tender_data = data.model_dump(exclude={"milestones", "auto_publish"})
     tender = Tender(**tender_data, creator_id=creator_id)
     db.add(tender)
@@ -118,6 +120,10 @@ def create_tender(db: Session, data: TenderCreate, creator_id: int | None = None
     if data.auto_publish and settings.placeholders_allowed:
         _open(db, tender, None, None)
 
+    if data.auto_publish and not settings.placeholders_allowed:
+        from app.services import auto_open
+        if auto_open.enabled():
+            auto_open.request(db, tender)
     db.commit()
     db.refresh(tender)
     return tender
@@ -127,9 +133,14 @@ def update_draft(db: Session, tender_id: int, patch: TenderPatch) -> Tender:
     tender = get_tender(db, tender_id, lock=True)
     if tender.status != "draft":
         raise ConflictError("not_editable", "A tender can only be edited while it is a draft")
+    from app.services import auto_open
+    if auto_open.state_of(db, tender).state in ("queued", "running", "failed"):
+        raise ConflictError("opening_in_progress", "Wait for automatic opening to finish before editing.")
     values = patch.model_dump(exclude_unset=True, exclude={"milestones"})
     for key, value in values.items():
         setattr(tender, key, value)
+    if tender.bidding_end <= utcnow():
+        raise _bad("bidding_end must be in the future")
     if tender.reveal_end <= tender.bidding_end:
         raise _bad("reveal_end must be after bidding_end")
     if patch.milestones is not None:
@@ -150,21 +161,40 @@ def publish(
     tender_id: int,
     escrow_tx: str | None = None,
     midnight_contract: str | None = None,
+    escrow_version: int = 1,
 ) -> Tender:
     tender = get_tender(db, tender_id, lock=True)
     ensure_transition(tender, "open")  # draft -> open only
+    if tender.bidding_end <= utcnow():
+        raise _bad("Bidding deadline has passed; do not publish this tender")
     amounts = [m.amount_lovelace for m in tender.milestones]
     if not amounts or sum(amounts) != tender.budget_lovelace:
         raise _bad("milestone amounts must add up to the tender budget before publishing")
+    tender.escrow_version = escrow_version
     _open(db, tender, escrow_tx, midnight_contract)
     db.commit()
     db.refresh(tender)
     return tender
 
 
-def cancel(db: Session, tender_id: int) -> Tender:
+def cancel(db: Session, tender_id: int, *, escrow_locked: bool = False) -> Tender:
+    """Cancel a tender that has nothing locked on Cardano (drafts and demo tenders).
+
+    A tender with a real escrow must go through the refund instead, or the ADA would stay locked.
+    """
     tender = get_tender(db, tender_id, lock=True)
-    transition(tender, "cancelled")  # only draft or open may be cancelled
+    if tender.status == "draft":
+        from app.services import auto_open
+        if auto_open.state_of(db, tender).state in ("queued", "running", "failed"):
+            raise ConflictError("opening_unresolved", "Resolve the automatic opening and check for locked funds before cancelling.")
+    if escrow_locked:
+        raise ConflictError(
+            "refund_required",
+            "This tender has ADA locked in its Cardano escrow. Use Cancel & refund so the money comes back.",
+        )
+    if tender.status == "reveal":
+        raise ConflictError("illegal_transition", "A tender in its reveal phase can only be cancelled with a refund.")
+    transition(tender, "cancelled")
     db.commit()
     db.refresh(tender)
     return tender
@@ -221,7 +251,7 @@ def approve_milestone(db: Session, tender_id: int, position: int) -> Milestone:
         return milestone  # idempotent
     if milestone.status != "pending":
         raise ConflictError("illegal_transition", f"Milestone is already {milestone.status}")
-    if position > 0 and tender.milestones[position - 1].status == "pending":
+    if position > 0 and tender.milestones[position - 1].status != "released":
         raise ConflictError("illegal_transition", "Approve the previous milestone first")
     milestone.status = "approved"
     milestone.approved_at = utcnow()
@@ -259,3 +289,21 @@ def mark_milestone_released(
     complete_if_all_released(db, tender)
     db.commit()
     return milestone
+
+
+def mark_refunded(db: Session, tender_id: int, refund_tx: str) -> Tender:
+    """The escrow was returned to the buyer on Cardano: the tender is cancelled."""
+    tender = get_tender(db, tender_id, lock=True)
+    if tender.status == "cancelled":
+        return tender
+    transition(tender, "cancelled")
+    record_event(
+        db,
+        chain="cardano",
+        event_type="escrow_refunded",
+        tender_id=tender.id,
+        tx_hash=refund_tx,
+        payload={"budget_lovelace": tender.budget_lovelace},
+    )
+    db.commit()
+    return tender

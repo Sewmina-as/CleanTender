@@ -9,11 +9,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
-from app.core.security import Principal, require_vendor
+from app.core.security import ensure_can_view, get_principal, Principal, require_vendor
 from app.db.session import get_db
 from app.models.bid_index import BidIndex
 from app.schemas.chain import BidCreate, BidOut, BidRevealRequest
-from app.services import bid_commitments
+from app.models.midnight_job import MidnightJob
+from app.services import bid_commitments, midnight_jobs, settlement
 from app.services import tender_lifecycle as lifecycle
 from app.services.chain_events import record_event
 
@@ -27,8 +28,13 @@ def _now() -> datetime:
     return datetime.now(UTC)
 
 
+def _on_midnight() -> bool:
+    """True when bids go to Midnight through the website (contract v2)."""
+    return settings.midnight_mode and midnight_jobs.enabled()
+
+
 def _require_database_mode(action: str) -> None:
-    if settings.midnight_mode:
+    if settings.midnight_mode and not midnight_jobs.enabled():
         raise AppError(
             409,
             "use_midnight",
@@ -41,10 +47,11 @@ def _require_database_mode(action: str) -> None:
 def list_bids(
     tender_id: int,
     db: Annotated[Session, Depends(get_db)],
+    who: Annotated[Principal, Depends(get_principal)],
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
 ) -> list[BidIndex]:
-    lifecycle.get_tender(db, tender_id)
+    ensure_can_view(who, lifecycle.get_tender(db, tender_id))
     stmt = (
         select(BidIndex)
         .where(BidIndex.tender_id == tender_id)
@@ -67,7 +74,7 @@ def submit_bid(
     _vendor: Annotated[Principal, Depends(require_vendor)],
 ) -> BidIndex:
     _require_database_mode("place your bid")
-    tender = lifecycle.get_tender(db, tender_id)
+    tender = lifecycle.get_tender(db, tender_id, lock=True)
     now = _now()
     if tender.status != "open":
         raise AppError(
@@ -101,11 +108,26 @@ def submit_bid(
             BidIndex.bidder_key == bidder_key,
         )
     )
+    if existing and existing.commitment != commitment:
+        raise ConflictError("bid_exists", "This bidder key already has a different commitment.")
+
+    if _on_midnight():
+        if len(bidder_key) != 64:
+            raise AppError(400, "invalid_key", "Bidder key must be 64 hex characters.")
+        if not tender.midnight_contract:
+            raise AppError(409, "no_contract", "This tender has no Midnight contract.")
+        if now >= tender.bidding_end - midnight_jobs.cutoff():
+            raise AppError(
+                400, "online_bidding_closed",
+                f"Online bidding closes {settings.midnight_cutoff_minutes} minutes before the deadline "
+                "so every bid can be recorded on Midnight in time.",
+            )
+
     if existing:
-        raise ConflictError(
-            "bid_exists",
-            "This bidder key has already submitted a sealed bid for this tender.",
-        )
+        if _on_midnight() and midnight_jobs.job_state(db, tender_id, bidder_key, "bid")["state"] == "failed":
+            db.add(MidnightJob(tender_id=tender_id, bidder_key=bidder_key, kind="bid", payload={"commitment": commitment}))
+            db.commit()
+        return existing
 
     bid = BidIndex(
         tender_id=tender_id,
@@ -114,6 +136,9 @@ def submit_bid(
         placed_at=now,
     )
     db.add(bid)
+    if _on_midnight():
+        db.add(MidnightJob(tender_id=tender_id, bidder_key=bidder_key, kind="bid",
+                           payload={"commitment": commitment}))
     try:
         db.commit()
         db.refresh(bid)
@@ -150,9 +175,13 @@ def reveal_bid(
     secret = body.secret.strip().lower()
     if not _HEX.match(secret):
         raise AppError(400, "invalid_secret", "The bid secret must be a hex string.")
+    if _on_midnight():
+        return _reveal_on_midnight(db, tender, secret, body, now)
 
     # Find the bid: new bids by the key derived from the secret, old bids by the key itself.
     candidates = {bid_commitments.bidder_key_for(secret), secret}
+    if len(secret) == 64:
+        candidates.add(bid_commitments.midnight_bidder_key(secret))
     bid = db.scalars(
         select(BidIndex)
         .where(BidIndex.tender_id == tender_id, BidIndex.bidder_key.in_(candidates))
@@ -163,13 +192,23 @@ def reveal_bid(
     if bid.revealed_at is not None:
         raise ConflictError("already_revealed", "This bid has already been revealed.")
 
-    scheme = bid_commitments.verify_reveal(
-        stored_bidder_key=bid.bidder_key,
-        stored_commitment=bid.commitment,
-        secret=secret,
-        amount_lovelace=body.amount_lovelace,
-        amount_text=body.amount_text,
-    )
+    # New receipts bind the payout and tender ID in both modes.
+    secure = len(secret) == 64 and bid.bidder_key == bid_commitments.midnight_bidder_key(secret)
+    if secure:
+        scheme = "v3" if bid.commitment == bid_commitments.midnight_commitment(
+            tender_id, secret, body.amount_lovelace, body.payout_key) else None
+    else:
+        # Older unbound receipts are unsafe for real payments.
+        from app.services import chain_actions
+        if chain_actions.escrow_is_real(db, tender):
+            raise AppError(409, "legacy_receipt", "Legacy bids do not bind the payout key; contact the administrator.")
+        scheme = bid_commitments.verify_reveal(
+            stored_bidder_key=bid.bidder_key,
+            stored_commitment=bid.commitment,
+            secret=secret,
+            amount_lovelace=body.amount_lovelace,
+            amount_text=body.amount_text,
+        )
     if scheme is None:
         raise AppError(
             400,
@@ -181,6 +220,8 @@ def reveal_bid(
         if bid_commitments.ada_text_to_lovelace(body.amount_text or "") != body.amount_lovelace:
             raise AppError(400, "commitment_mismatch", "ADA text and lovelace amount disagree.")
 
+    if tender.escrow_version == 2 and body.amount_lovelace < settlement.minimum_bid([m.amount_lovelace for m in tender.milestones]):
+        raise AppError(400, "below_minimum", "Bid is below the minimum payable milestone plan.")
     if body.amount_lovelace > tender.budget_lovelace:
         raise AppError(400, "over_budget", "This bid is above the tender budget and is not valid.")
 
@@ -203,3 +244,61 @@ def reveal_bid(
     db.commit()
     db.refresh(bid)
     return bid
+
+
+def _reveal_on_midnight(db: Session, tender, secret: str, body: BidRevealRequest, now: datetime) -> BidIndex:
+    """Check the reveal here (friendly errors), then queue it; Midnight re-checks it on-chain."""
+    if now >= tender.reveal_end - midnight_jobs.cutoff():
+        raise AppError(
+            400, "online_reveal_closed",
+            f"Online reveals close {settings.midnight_cutoff_minutes} minutes before the reveal deadline.",
+        )
+    if len(secret) != 64:
+        raise AppError(400, "invalid_secret", "The bid secret must be 64 hex characters.")
+    key = bid_commitments.midnight_bidder_key(secret)
+    bid = db.scalars(
+        select(BidIndex).where(BidIndex.tender_id == tender.id, BidIndex.bidder_key == key).with_for_update()
+    ).first()
+    if bid is None:
+        raise NotFoundError("Sealed bid for this secret")
+    if bid.revealed_at is not None:
+        raise ConflictError("already_revealed", "This bid has already been revealed.")
+    pending = db.scalars(
+        select(MidnightJob).where(
+            MidnightJob.tender_id == tender.id, MidnightJob.bidder_key == key, MidnightJob.kind == "reveal",
+            MidnightJob.status.in_(("pending", "running")),
+        )
+    ).first()
+    if pending is not None:
+        raise ConflictError("reveal_in_progress", "This bid is already being revealed on Midnight.")
+    expected = bid_commitments.midnight_commitment(tender.id, secret, body.amount_lovelace, body.payout_key)
+    if expected != bid.commitment:
+        raise AppError(
+            400, "commitment_mismatch",
+            "This does not match the sealed bid. Use the receipt from when you bid (amount and payout wallet).",
+        )
+    if tender.escrow_version == 2 and body.amount_lovelace < settlement.minimum_bid([m.amount_lovelace for m in tender.milestones]):
+        raise AppError(400, "below_minimum", "Bid is below the minimum payable milestone plan.")
+    if body.amount_lovelace > tender.budget_lovelace:
+        raise AppError(400, "over_budget", "This bid is above the tender budget and is not valid.")
+    db.add(MidnightJob(tender_id=tender.id, bidder_key=key, kind="reveal",
+                       payload={"secret": secret, "amount": body.amount_lovelace, "payout": body.payout_key.lower()}))
+    db.commit()
+    db.refresh(bid)
+    return bid
+
+
+@router.get("/tenders/{tender_id}/bids/{bidder_key}/status")
+def bid_status(tender_id: int, bidder_key: str, db: Annotated[Session, Depends(get_db)], who: Annotated[Principal, Depends(get_principal)]) -> dict[str, object]:
+    """Where a website bid is on Midnight: recorded? revealed? (no secrets in the answer)."""
+    ensure_can_view(who, lifecycle.get_tender(db, tender_id))
+    key = bidder_key.strip().lower()
+    if not _HEX64.match(key):
+        raise AppError(400, "invalid_key", "Bidder key must be 64 hex characters.")
+    bid = db.scalars(select(BidIndex).where(BidIndex.tender_id == tender_id, BidIndex.bidder_key == key)).first()
+    return {
+        "exists": bid is not None,
+        "revealed": bool(bid and bid.revealed_at),
+        "bid": midnight_jobs.job_state(db, tender_id, key, "bid"),
+        "reveal": midnight_jobs.job_state(db, tender_id, key, "reveal"),
+    }

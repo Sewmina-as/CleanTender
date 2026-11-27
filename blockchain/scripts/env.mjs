@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { fileURLToPath } from "node:url";
 
 const WANTED = [
-  "BLOCKFROST_KEY", "BLOCKFROST_PROJECT_ID",
+  "BLOCKFROST_KEY", "BLOCKFROST_PROJECT_ID", "BLOCKFROST_BASE_URL",
   "ADMIN_API_KEY",            // open-tender.mjs publishes the tender through the API with it
   "API_URL",                  // defaults to http://localhost:8000
   "MIDNIGHT_DEPLOY_COMMAND",  // how open-tender.mjs runs deploy-tender.ts (see that file)
@@ -16,7 +16,10 @@ for (const rel of ["../../backend/.env", "./.env"]) {
   for (const line of readFileSync(file, "utf8").split(/\r?\n/)) {
     const m = line.match(/^\s*([A-Z_]+)\s*=\s*(.*?)\s*$/);
     if (!m || !WANTED.includes(m[1])) continue;
-    const value = m[2].replace(/^["']|["']$/g, "");
+    // Remove quotes only when they wrap the WHOLE value ("abc" or 'abc'). A command such as
+    // wsl ... bash -ic "cd x && y" ends with a quote that belongs to it and must stay.
+    const raw = m[2];
+    const value = /^(["']).*\1$/.test(raw) ? raw.slice(1, -1) : raw;
     if (value && !process.env[m[1]]) process.env[m[1]] = value;
   }
 }

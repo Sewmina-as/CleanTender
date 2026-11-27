@@ -1,7 +1,8 @@
 "use client";
+import { refreshTender } from "@/lib/api";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { API_URL } from "@/lib/api";
+import { API_URL, authHeaders } from "@/lib/api";
 import { useAuth } from "@/lib/authContext";
 import { canManageTender } from "@/lib/permissions";
 import { postJson } from "./bidReceipt";
@@ -33,17 +34,18 @@ export default function PublishForm({
   const [contract, setContract] = useState("");
   const [escrowTx, setEscrowTx] = useState("");
   const [showIds, setShowIds] = useState(requireChainIds && !autoOpen);
+  const isAdmin = user?.role === "admin";
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
   const [open, setOpen] = useState<OpenState>({ state: "idle", error: null });
 
   const refreshState = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}/tenders/${tenderId}/auto-open`, { cache: "no-store" });
+      const res = await fetch(`${API_URL}/tenders/${tenderId}/auto-open`, { cache: "no-store", headers:authHeaders() });
       if (!res.ok) return;
       const s = (await res.json()) as OpenState;
       setOpen(s);
-      if (s.state === "done") router.refresh();
+      if (s.state === "done") refreshTender();
     } catch {
       /* API briefly unreachable: try again on the next tick */
     }
@@ -81,7 +83,7 @@ export default function PublishForm({
     setSaving(true);
     try {
       await postJson(`${API_URL}/tenders/${tenderId}/publish`, { midnight_contract: c || null, escrow_tx: tx || null });
-      router.refresh();
+      refreshTender();setSaving(false);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not publish the tender.");
       setSaving(false);
@@ -99,12 +101,12 @@ export default function PublishForm({
 
   const manualForm = (
     <form onSubmit={handlePublish} className="form" style={{ marginTop: 18 }} noValidate>
-      {!requireChainIds && !autoOpen && (
+      {isAdmin && !requireChainIds && !autoOpen && (
         <button type="button" className="btn-plain" style={{ justifySelf: "start" }} onClick={() => setShowIds((v) => !v)}>
           {showIds ? "− Hide chain ids" : "+ I have deployed contracts"}
         </button>
       )}
-      {showIds && (
+      {isAdmin && showIds && (
         <>
           <label className="field">
             <span>Midnight contract address</span>
@@ -116,7 +118,7 @@ export default function PublishForm({
           </label>
         </>
       )}
-      {(showIds || !autoOpen) && (
+      {((isAdmin && showIds) || (!autoOpen && !requireChainIds)) && (
         <button className={autoOpen ? "btn btn-sm" : "btn"} type="submit" disabled={saving} style={{ justifySelf: "start" }}>
           {saving ? "Opening…" : autoOpen ? "Open bidding with these ids" : "Open bidding"}
         </button>
@@ -162,15 +164,15 @@ export default function PublishForm({
               <button className="btn" type="button" onClick={startAutoOpen} style={{ marginTop: 16 }}>
                 {open.state === "failed" ? "Try again" : "Open bidding automatically"}
               </button>
-              <div style={{ marginTop: 14 }}>
+              {isAdmin && <div style={{ marginTop: 14 }}>
                 <button type="button" className="btn-plain" onClick={() => setShowIds((v) => !v)}>
                   {showIds ? "− Hide manual entry" : "Or enter the ids by hand"}
                 </button>
-              </div>
+              </div>}
             </>
           )}
           {error && <p role="alert" className="err" style={{ marginTop: 12 }}>{error}</p>}
-          {!busy && showIds && manualForm}
+          {isAdmin && !busy && showIds && manualForm}
         </>
       ) : (
         <>
@@ -178,7 +180,7 @@ export default function PublishForm({
             <ol className="muted sm" style={{ maxWidth: 660, margin: "12px 0 0", paddingLeft: 18, display: "grid", gap: 4 }}>
               <li>Run <code>node open-tender.mjs {tenderId}</code> in blockchain/scripts, or:</li>
               <li>Deploy the contract with <code>npx tsx scripts/deploy-tender.ts {tenderId}</code> and lock the escrow with <code>node lock.mjs {tenderId}</code>.</li>
-              <li>Paste both ids below.</li>
+              <li>Ask an administrator to verify and recover any manually submitted transaction.</li>
             </ol>
           ) : (
             <p className="muted sm" style={{ maxWidth: 660, marginTop: 10 }}>

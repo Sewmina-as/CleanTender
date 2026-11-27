@@ -151,22 +151,47 @@ def escrow_state(escrow_tx: str, awarded_tx: str) -> EscrowState | None:
         raise CardanoError("The lock transaction must have exactly one output with an inline datum.")
     address = escrow_outputs[0]["address"]
 
+    # Validate the award actually spends the original locked output and names a winner.
+    award = _get(f"/txs/{awarded_tx}/utxos")
+    if award is None:
+        return None
+    lock_output = escrow_outputs[0]
+    def spends(data, previous, index):
+        return any(i.get("tx_hash") == previous and i.get("output_index") == index for i in data.get("inputs", []))
+    if not spends(award, escrow_tx, lock_output["output_index"]):
+        raise CardanoError("Award does not spend the original escrow output")
     releases: list[tuple[int, str]] = []
     tx = awarded_tx
+    expected_plan = None
     for _ in range(MAX_HOPS):
         data = _get(f"/txs/{tx}/utxos")
         if data is None:
             return None
         outputs = [o for o in data.get("outputs", []) if o.get("address") == address and o.get("inline_datum")]
-        if not outputs:  # nothing left at the escrow: its last milestone was paid
+        if not outputs:
+            if expected_plan is None or len(releases) != len(expected_plan):
+                raise CardanoError("Escrow disappeared before all milestones were released")
             return EscrowState(releases, paid=len(releases), finished=True)
+        if len(outputs) != 1:
+            raise CardanoError("Expected one continuing escrow output")
         output = outputs[0]
         if "consumed_by_tx" not in output:
             raise CardanoError("Blockfrost did not report consumed_by_tx for the escrow output.")
         datum = decode_datum(output["inline_datum"])
+        if not datum.vendor_set or datum.paid != len(releases):
+            raise CardanoError("Unexpected escrow milestone counter or vendor")
+        if expected_plan is None:
+            expected_plan = datum.milestones
+        elif datum.milestones != expected_plan:
+            raise CardanoError("Milestone plan changed after award")
         spent_by = output["consumed_by_tx"]
         if not spent_by:  # still unspent: this is the current escrow
             return EscrowState(releases, paid=datum.paid, finished=False)
+        next_tx = _get(f"/txs/{spent_by}/utxos")
+        if next_tx is None:
+            return None
+        if not spends(next_tx, tx, output["output_index"]):
+            raise CardanoError("Reported transaction did not spend the expected escrow output")
         releases.append((datum.paid, spent_by))  # spending this output paid milestone number datum.paid
         tx = spent_by
     raise CardanoError("The escrow history is longer than expected.")

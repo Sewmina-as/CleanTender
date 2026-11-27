@@ -13,6 +13,7 @@ from sqlalchemy.orm import Session
 
 from app.models.bid_index import BidIndex
 from app.models.tender import Tender
+from app.models.midnight_job import MidnightJob
 from app.services import midnight
 from app.services.chain_events import record_event
 
@@ -40,6 +41,11 @@ def apply_bids(db: Session, tender_id: int, rows: list[midnight.MidnightBid]) ->
         elif bid.commitment != commitment:
             logger.warning("tender %s: ledger commitment differs for %s; using the ledger", tender_id, key[:8])
             bid.commitment = commitment
+        # A ledger observation is authoritative, including jobs whose response was lost.
+        for job in db.scalars(select(MidnightJob).where(MidnightJob.tender_id == tender_id,
+            MidnightJob.bidder_key == key, MidnightJob.status.in_(("pending", "failed")))).all():
+            if (job.kind == "bid" and job.payload.get("commitment", commitment) == commitment) or (job.kind == "reveal" and amount is not None):
+                job.status, job.last_error, job.payload = "done", None, {}
         if amount is not None and bid.revealed_amount is None:
             bid.revealed_amount = amount
             bid.revealed_at = now

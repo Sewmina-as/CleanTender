@@ -1,14 +1,29 @@
 "use client";
-import { useEffect, useState } from "react";
+import { refreshTender } from "@/lib/api";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { API_URL } from "@/lib/api";
 import { useWallet } from "@/lib/walletContext";
-import { adaToLovelace, loadReceipt, parseReceipt, paymentKeyHash, postJson, type BidReceipt } from "./bidReceipt";
+import {
+  adaToLovelace, loadReceipt, parseReceipt, paymentKeyHash, postJson, type BidReceipt, type MidnightStatus,
+} from "./bidReceipt";
 
 type Mode = "receipt" | "legacy";
 
-export default function RevealForm({ tenderId, revealEnd }: { tenderId: number; revealEnd: string }) {
+export default function RevealForm({
+  tenderId,
+  revealEnd,
+  midnight = false,
+  cutoffMinutes = 10,
+}: {
+  tenderId: number;
+  revealEnd: string;
+  midnight?: boolean;
+  cutoffMinutes?: number;
+}) {
   const router = useRouter();
+  const [chainStatus, setChainStatus] = useState<MidnightStatus | null>(null);
+  const onlineClosed = midnight && Date.now() >= new Date(revealEnd).getTime() - cutoffMinutes * 60_000;
   const { address, isConnected, openModal } = useWallet();
   const walletKey = paymentKeyHash(address);
   const [mode, setMode] = useState<Mode>("receipt");
@@ -33,12 +48,37 @@ export default function RevealForm({ tenderId, revealEnd }: { tenderId: number; 
     setReceipt(r);
   }
 
+  // Midnight mode: follow the reveal until Midnight has verified it.
+  const sealedPayout = receipt?.version === 3 ? receipt.payoutKey ?? null : null;
+  const checkChain = useCallback(async () => {
+    if (!receipt) return;
+    try {
+      const res = await fetch(`${API_URL}/tenders/${tenderId}/bids/${receipt.bidderKey}/status`, { cache: "no-store" });
+      if (res.ok) {
+        const st = (await res.json()) as MidnightStatus;
+        setChainStatus(st);
+        if (st.revealed) refreshTender();
+      }
+    } catch {
+      /* next tick */
+    }
+  }, [receipt, tenderId, router]);
+  const revealBusy = chainStatus?.reveal.state === "pending" || chainStatus?.reveal.state === "running";
+  useEffect(() => {
+    if (midnight && receipt?.version === 3) checkChain();
+  }, [midnight, receipt, checkChain]);
+  useEffect(() => {
+    if (!revealBusy) return;
+    const t = setInterval(checkChain, 5000);
+    return () => clearInterval(t);
+  }, [revealBusy, checkChain]);
+
   async function handleReveal(e: React.FormEvent) {
     e.preventDefault();
     setError("");
     setDone("");
 
-    const payout = payoutKey.trim().toLowerCase();
+    const payout = (sealedPayout ?? payoutKey).trim().toLowerCase();
     if (!/^[0-9a-f]{56}$/.test(payout)) {
       return setError("Enter your Cardano payment key hash: exactly 56 hex characters.");
     }
@@ -58,8 +98,12 @@ export default function RevealForm({ tenderId, revealEnd }: { tenderId: number; 
     setSubmitting(true);
     try {
       await postJson(`${API_URL}/tenders/${tenderId}/bids/reveal`, body);
-      setDone("✔ Bid revealed and verified against your sealed commitment.");
-      router.refresh();
+      if (midnight) {
+        await checkChain();
+      } else {
+        setDone("✔ Bid revealed and verified against your sealed commitment.");
+        refreshTender();
+      }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not reveal the bid.");
     } finally {
@@ -80,13 +124,31 @@ export default function RevealForm({ tenderId, revealEnd }: { tenderId: number; 
       </div>
       <p className="muted sm" style={{ maxWidth: 640, marginTop: 8 }}>
         Bids that are not revealed before the deadline cannot win. The lowest valid revealed bid wins and
-        is paid to the payment key hash you enter here.
+        {midnight ? " is paid to the wallet sealed into it." : " is paid to the payment key hash you enter here."}
       </p>
 
-      <div style={{ display: "flex", gap: 16, marginTop: 12 }}>
+      {midnight && chainStatus?.revealed ? (
+        <div className="callout ok" role="status"><b>✔ Your bid is revealed and verified on Midnight.</b></div>
+      ) : midnight && revealBusy ? (
+        <div className="callout info" role="status">
+          <b>⏳ Revealing on Midnight…</b> Midnight checks your price against your sealed bid. About 1–2 minutes;
+          this page updates by itself.
+        </div>
+      ) : onlineClosed ? (
+        <div className="callout info">
+          Online reveals have closed: they stop {cutoffMinutes} minutes before the reveal deadline.
+        </div>
+      ) : (<>
+      {midnight && chainStatus?.reveal.state === "failed" && (
+        <div className="callout" role="alert" style={{ background: "rgba(179,38,30,.08)", color: "#7f1d1d" }}>
+          <b>The reveal failed on Midnight.</b>
+          <pre style={{ whiteSpace: "pre-wrap", margin: "6px 0 0", fontSize: ".76rem" }}>{chainStatus.reveal.error}</pre>
+        </div>
+      )}
+      {!midnight && <div style={{ display: "flex", gap: 16, marginTop: 12 }}>
         <label className="sm"><input type="radio" checked={mode === "receipt"} onChange={() => setMode("receipt")} /> I have a bid receipt</label>
         <label className="sm"><input type="radio" checked={mode === "legacy"} onChange={() => setMode("legacy")} /> I bid with the old form (vendor key)</label>
-      </div>
+      </div>}
 
       <form onSubmit={handleReveal} className="form" style={{ marginTop: 16 }} noValidate>
         {mode === "receipt" ? (
@@ -113,6 +175,11 @@ export default function RevealForm({ tenderId, revealEnd }: { tenderId: number; 
           </>
         )}
 
+        {sealedPayout ? (
+          <p className="sm" style={{ margin: 0 }}>
+            Paid to <code>{sealedPayout}</code> (sealed into your bid).
+          </p>
+        ) : (
         <div className="field">
           <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
             <label htmlFor="payout-key">Cardano payment key hash for payout (56 hex)</label>
@@ -131,6 +198,7 @@ export default function RevealForm({ tenderId, revealEnd }: { tenderId: number; 
             autoComplete="off"
           />
         </div>
+        )}
 
         {error && <p role="alert" className="err">{error}</p>}
         {done && <p role="status" style={{ color: "#166534", fontWeight: 600 }}>{done}</p>}
@@ -139,6 +207,7 @@ export default function RevealForm({ tenderId, revealEnd }: { tenderId: number; 
           {submitting ? "Revealing…" : "Reveal Bid"}
         </button>
       </form>
+      </>)}
     </section>
   );
 }

@@ -5,13 +5,17 @@ from sqlalchemy import func, select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.security import Principal, get_principal, require_admin
+from app.core.security import Principal, require_roles, require_admin, hash_password
 from app.db.session import get_db
 from app.models.bid_index import BidIndex
 from app.models.chain_event import ChainEvent
 from app.models.relay_job import RelayJob
 from app.models.tender import Tender
 from app.models.user import User
+from app.models.milestone import Milestone
+from app.schemas.user import UserCreate, UserOut
+from app.core.errors import ConflictError
+from sqlalchemy.exc import IntegrityError
 from app.schemas.chain import RelayJobOut, SyncResult
 from app.services import chain_sync, midnight, midnight_sync, relayer
 from app.services import tender_lifecycle as lifecycle
@@ -22,12 +26,12 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 @router.get("/overview")
 def get_admin_overview(
-    db: DbSession, principal: Annotated[Principal, Depends(get_principal)]
+    db: DbSession, principal: Annotated[Principal, Depends(require_roles("admin", "auditor"))]
 ) -> dict[str, Any]:
     # Tenders, jobs and chain events are public audit data. Accounts are not.
-    can_see_users = principal.role in ("admin", "auditor")
+    can_see_users = principal.role == "admin"
     # Counts
-    total_tenders = db.scalar(select(func.count(Tender.id))) or 0
+    total_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status != "draft" if principal.role == "auditor" else True)) or 0
     open_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status == "open")) or 0
     awarded_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status == "awarded")) or 0
     completed_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status == "completed")) or 0
@@ -44,14 +48,14 @@ def get_admin_overview(
     # Relay Jobs
     jobs = list(
         db.scalars(
-            select(RelayJob).order_by(RelayJob.id.desc()).limit(15)
+            select(RelayJob).join(Tender, Tender.id == RelayJob.tender_id).where(Tender.status != "draft" if principal.role == "auditor" else True).order_by(RelayJob.id.desc()).limit(15)
         ).all()
     )
 
     # On-chain events
     events = list(
         db.scalars(
-            select(ChainEvent).order_by(ChainEvent.observed_at.desc(), ChainEvent.id.desc()).limit(20)
+            select(ChainEvent).outerjoin(Tender, Tender.id == ChainEvent.tender_id).where(Tender.status != "draft" if principal.role == "auditor" else True).order_by(ChainEvent.observed_at.desc(), ChainEvent.id.desc()).limit(20)
         ).all()
     )
 
@@ -84,7 +88,7 @@ def get_admin_overview(
                 "tender_id": j.tender_id,
                 "status": j.status,
                 "attempts": j.attempts,
-                "last_error": j.last_error,
+                "last_error": j.last_error if principal.role == "admin" else None,
                 "tx_hash": j.tx_hash,
                 "updated_at": j.updated_at.isoformat() if j.updated_at else None,
             }
@@ -97,7 +101,7 @@ def get_admin_overview(
                 "event_type": e.event_type,
                 "tender_id": e.tender_id,
                 "tx_hash": e.tx_hash,
-                "payload": e.payload,
+                "payload": e.payload if principal.role == "admin" else {},
                 "observed_at": e.observed_at.isoformat() if e.observed_at else None,
             }
             for e in events
@@ -139,3 +143,27 @@ def force_midnight_sync(tender_id: int, db: DbSession) -> SyncResult:
     except midnight.MidnightReadError as exc:
         return SyncResult(tender_id=tender_id, status=tender.status, actions=[f"error: {exc}"])
     return SyncResult(tender_id=tender_id, status=tender.status, actions=actions or ["no_changes"])
+
+
+@router.get("/users", response_model=list[UserOut], dependencies=[Depends(require_admin)])
+def list_users(db: DbSession, offset: int = 0) -> list[User]:
+    return list(db.scalars(select(User).order_by(User.id.desc()).offset(max(offset, 0)).limit(100)).all())
+
+
+@router.post("/users", response_model=UserOut, status_code=201, dependencies=[Depends(require_admin)])
+def provision_user(body: UserCreate, db: DbSession) -> User:
+    user = User(email=body.email, password_hash=hash_password(body.password), full_name=body.full_name.strip(), role=body.role, organization=body.organization, wallet_address=body.wallet_address)
+    db.add(user)
+    try:
+        db.commit()
+    except IntegrityError as exc:
+        db.rollback()
+        raise ConflictError("email_exists", "An account already uses this email") from exc
+    db.refresh(user)
+    return user
+
+
+@router.get("/audit-queue")
+def audit_queue(db: DbSession, who: Annotated[Principal, Depends(require_roles("auditor"))]) -> dict[str, Any]:
+    rows = db.execute(select(Tender.id, Tender.title, Milestone.position, Milestone.amount_lovelace).join(Milestone, Milestone.tender_id == Tender.id).where(Tender.status == "awarded", Milestone.status == "approved", Milestone.auditor_approved_at.is_(None)).order_by(Tender.id, Milestone.position).limit(200)).all()
+    return {"authorized": bool(settings.auditor_user_id and who.user_id == settings.auditor_user_id), "items": [dict(row._mapping) for row in rows]}

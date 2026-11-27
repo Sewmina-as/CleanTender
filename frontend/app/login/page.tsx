@@ -38,12 +38,12 @@ export default function LoginPage() {
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  async function handleLogin(targetEmail: string, targetPass = "CleanTender2026!") {
+  async function handleLogin(targetEmail: string, targetPass: string) {
     setError("");
     setLoading(true);
     try {
-      await login(targetEmail, targetPass);
-      router.push("/tenders");
+      const user = await login(targetEmail, targetPass);
+      router.replace(`/dashboard/${user.role}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to sign in.");
     } finally {
@@ -61,12 +61,12 @@ export default function LoginPage() {
     <>
     <SiteHeader />
     <main className="container page page-narrow">
-      <PageHeader title="Sign In to CleanTender" intro="Select your role profile to access tender management, confidential ZK bidding, or public audits." />
+      <PageHeader title="Sign In to CleanTender" intro="Sign in with your account. CleanTender automatically opens your assigned workspace." />
 
       {/* 1-Click Demo Profiles for Judges */}
-      <div className="card" style={{ padding: "20px 24px", marginBottom: 28, border: "1.5px solid var(--o1)" }}>
+      {process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGINS === "true" && <div className="card" style={{ padding: "20px 24px", marginBottom: 28, border: "1.5px solid var(--o1)" }}>
         <span className="eyebrow" style={{ display: "block", marginBottom: 10 }}>
-          ⚡ 1-Click UniHack Demo Roles
+          Development-only demo accounts
         </span>
         <div style={{ display: "grid", gap: 10 }}>
           {DEMO_LOGINS.map((demo) => (
@@ -74,7 +74,7 @@ export default function LoginPage() {
               key={demo.role}
               type="button"
               disabled={loading}
-              onClick={() => handleLogin(demo.email)}
+              onClick={() => handleLogin(demo.email, "CleanTender2026!")}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -104,7 +104,7 @@ export default function LoginPage() {
             </button>
           ))}
         </div>
-      </div>
+      </div>}
 
       <form onSubmit={onSubmit} className="form" style={{ marginTop: 0 }} noValidate>
         <label className="field">

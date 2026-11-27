@@ -1,7 +1,9 @@
 "use client";
-import { useState } from "react";
+import { refreshTender } from "@/lib/api";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
-import { approveMilestone, releaseMilestone, type Milestone } from "@/lib/api";
+import { approveMilestone, auditMilestone, listMilestones, releaseMilestone, type Milestone } from "@/lib/api";
+import { useTenderActions } from "./useTenderActions";
 import { useAuth } from "@/lib/authContext";
 import { canManageTender } from "@/lib/permissions";
 
@@ -27,6 +29,7 @@ export default function MilestonesList({
   budgetLovelace,
   creatorId,
   demoMode = false,
+  escrowVersion = 1,
 }: {
   tenderId: number;
   initialMilestones: Milestone[];
@@ -34,14 +37,32 @@ export default function MilestonesList({
   budgetLovelace: number;
   creatorId?: number | null;
   demoMode?: boolean;
+  escrowVersion?: number;
 }) {
   const router = useRouter();
   const { user } = useAuth();
   const [milestones, setMilestones] = useState(initialMilestones);
+  useEffect(() => setMilestones(initialMilestones), [initialMilestones]);
   const [actionLoading, setActionLoading] = useState<number | null>(null);
   const [releaseTxInputs, setReleaseTxInputs] = useState<Record<number, string>>({});
   const [openReleaseForm, setOpenReleaseForm] = useState<number | null>(null);
   const [error, setError] = useState("");
+  // "Pay on Cardano": the worker runs release.mjs; when it finishes, reload the milestones.
+  const reloadMilestones = useCallback(() => {
+    listMilestones(tenderId).then(setMilestones).catch(() => undefined);
+    refreshTender();
+  }, [tenderId, router]);
+  const { actions, start: startAction } = useTenderActions(tenderId, reloadMilestones);
+  const payOnChain = Boolean(actions?.escrow_locked && actions?.release_enabled);
+  const release = actions?.release;
+  async function payMilestone(position: number) {
+    setError("");
+    try {
+      await startAction(`/milestones/${position}/pay`);
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not start the payment.");
+    }
+  }
 
   const releasedLovelace = milestones
     .filter((m) => m.status === "released")
@@ -59,7 +80,7 @@ export default function MilestonesList({
       const updated = await approveMilestone(tenderId, position);
       setMilestones((prev) => prev.map((m) => (m.position === position ? updated : m)));
       setOpenReleaseForm(position);
-      router.refresh();
+      refreshTender();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to approve milestone.");
     } finally {
@@ -79,7 +100,7 @@ export default function MilestonesList({
       const updated = await releaseMilestone(tenderId, position, tx);
       setMilestones((prev) => prev.map((m) => (m.position === position ? updated : m)));
       setOpenReleaseForm(null);
-      router.refresh();
+      refreshTender();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to release milestone.");
     } finally {
@@ -128,6 +149,7 @@ export default function MilestonesList({
         </div>
       )}
 
+      {actions?.payment_plan_mismatch && <p role="alert" className="err">Payment blocked: the confirmed winning price does not match the escrow payment plan. Operator reconciliation is required.</p>}
       {error && <p role="alert" className="err" style={{ marginBottom: 16 }}>{error}</p>}
 
       <div style={{ display: "grid", gap: 14 }}>
@@ -175,7 +197,25 @@ export default function MilestonesList({
                     </button>
                   )}
 
-                  {canManage && m.status === "approved" && (
+                  {escrowVersion === 2 && m.status === "approved" && !m.auditor_approved_at && (
+                    isAwarded && user?.role === "auditor" ? <button type="button" className="btn btn-sm" onClick={async () => { try { await auditMilestone(tenderId, m.position); setMilestones(await listMilestones(tenderId)); refreshTender(); } catch (err) { setError(err instanceof Error ? err.message : "Audit failed"); } }}>Authorize payment</button> : <span className="muted sm">Waiting for auditor</span>
+                  )}
+                  {canManage && m.status === "approved" && payOnChain && (escrowVersion === 1 || !!m.auditor_approved_at) && (
+                    release && (release.state === "queued" || release.state === "running") && release.position === m.position ? (
+                      <span className="pill2 approved" role="status">Paying on Cardano…</span>
+                    ) : (
+                      <button
+                        type="button"
+                        className="btn btn-sm"
+                        disabled={Boolean(actions?.payment_plan_mismatch || (release && (release.state === "queued" || release.state === "running")))}
+                        onClick={() => payMilestone(m.position)}
+                        style={{ padding: "6px 14px", fontSize: ".7rem", background: "linear-gradient(135deg, #10b981, #059669)" }}
+                      >
+                        {release?.state === "failed" && release.position === m.position ? "Needs reconciliation" : "Pay now"}
+                      </button>
+                    )
+                  )}
+                  {canManage && m.status === "approved" && !payOnChain && actions?.escrow_locked === false && (
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -207,7 +247,13 @@ export default function MilestonesList({
                 </div>
               )}
 
-              {canManage && m.status === "approved" && openReleaseForm === m.position && (
+              {canManage && m.status === "approved" && payOnChain && release?.state === "failed" && release.position === m.position && (
+                <div className="callout" role="alert" style={{ background: "rgba(179,38,30,.08)", color: "#7f1d1d" }}>
+                  <b>The payment failed.</b>
+                  <pre style={{ whiteSpace: "pre-wrap", margin: "6px 0 0", fontSize: ".76rem" }}>{release.error}</pre>
+                </div>
+              )}
+              {canManage && m.status === "approved" && !payOnChain && actions?.escrow_locked === false && openReleaseForm === m.position && (
                 <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px dashed rgba(46,42,92,.15)" }}>
                   <div className="field" style={{ fontSize: ".82rem" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>

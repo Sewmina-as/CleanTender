@@ -4,5 +4,5 @@ import type { User } from "./authContext";
 export function canManageTender(user: User | null, creatorId: number | null | undefined): boolean {
   if (!user) return false;
   if (user.role === "admin") return true;
-  return user.role === "buyer" && (creatorId == null || creatorId === user.id);
+  return user.role === "buyer" && creatorId === user.id;
 }

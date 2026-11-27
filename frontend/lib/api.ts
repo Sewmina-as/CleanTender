@@ -15,6 +15,8 @@ export type Tender = {
   midnight_contract?: string | null;
   winner_payout_key?: string | null;
   winning_bid?: number | null;
+  minimum_bid_lovelace?: number;
+  escrow_version?: number;
   creator_id?: number | null;
 };
 
@@ -23,6 +25,7 @@ export type Milestone = {
   amount_lovelace: number;
   status: "pending" | "approved" | "released";
   release_tx?: string | null;
+  auditor_approved_at?: string | null;
 };
 
 export type Bid = {
@@ -46,9 +49,10 @@ export type NewTender = {
   bidding_end: string;
   reveal_end: string;
   milestones: { amount_lovelace: number }[];
+  auto_publish?: boolean;
 };
 
-async function request<T>(path: string, init?: RequestInit): Promise<T> {
+export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = typeof window !== "undefined" ? localStorage.getItem("cleantender_token") : null;
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -71,8 +75,13 @@ async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const listTenders = (filters: { creatorId?: number } = {}) =>
-  request<Tender[]>(filters.creatorId ? `/tenders?creator_id=${filters.creatorId}&limit=200` : "/tenders?limit=200");
+export const listTenders = (filters: { creatorId?: number; status?: TenderStatus; includeDrafts?: boolean } = {}) => {
+  const params = new URLSearchParams({limit:"200"});
+  if(filters.creatorId)params.set("creator_id",String(filters.creatorId));
+  if(filters.status)params.set("status",filters.status);
+  if(filters.includeDrafts)params.set("include_drafts","true");
+  return request<Tender[]>(`/tenders?${params}`);
+};
 export const getTender = (id: number) => request<Tender>(`/tenders/${id}`);
 export const listMilestones = (id: number) => request<Milestone[]>(`/tenders/${id}/milestones`);
 export const listBids = (id: number) => request<Bid[]>(`/tenders/${id}/bids`);
@@ -152,3 +161,19 @@ export const releaseMilestone = (tenderId: number, position: number, release_tx:
     method: "POST",
     body: JSON.stringify({ release_tx }),
   });
+
+export const auditMilestone = (tenderId: number, position: number) => request<Milestone>(`/tenders/${tenderId}/milestones/${position}/audit`, { method: "POST" });
+
+export const updateTender = (id: number, data: Omit<NewTender,"auto_publish">) => request<Tender>(`/tenders/${id}`, {method:"PATCH",body:JSON.stringify(data)});
+
+export async function uploadTenderDocument(id: number, file: File): Promise<TenderDocument> {
+  const data = new FormData(); data.append("file",file);
+  const token = localStorage.getItem("cleantender_token");
+  const res = await fetch(`${API_URL}/tenders/${id}/documents`, {method:"POST",body:data,headers:token?{Authorization:`Bearer ${token}`}:{}});
+  if (!res.ok) { const body = await res.json().catch(()=>null); throw new Error(body?.error?.message ?? `Upload failed (${res.status})`); }
+  return res.json();
+}
+
+export const authHeaders = (): Record<string,string> => {const token=typeof window!=="undefined"?localStorage.getItem("cleantender_token"):null;return token?{Authorization:`Bearer ${token}`}:{}};
+export const refreshTender = () => window.dispatchEvent(new Event("cleantender:refresh-tender"));
+export async function downloadDocument(id:number,filename:string){const res=await fetch(`${API_URL}/documents/${id}/download`,{headers:authHeaders()});if(!res.ok)throw new Error(`Download failed (${res.status})`);const url=URL.createObjectURL(await res.blob());const a=document.createElement("a");a.href=url;a.download=filename;a.click();setTimeout(()=>URL.revokeObjectURL(url),1000);}

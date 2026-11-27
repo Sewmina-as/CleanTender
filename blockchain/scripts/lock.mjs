@@ -11,9 +11,10 @@ import {
   HEX56, ada, buildDatum, escrowScript, fetchTender, keyHashOf, provider, walletFrom,
 } from "./escrow-common.mjs";
 
+import { RESERVE } from "./settlement.mjs";
 const MIN_OUTPUT = 1_000_000n; // Cardano rejects outputs below ~1 ADA, so every milestone must be at least that
 
-export async function lockTender(tender) {
+export async function lockTender(tender, { preflight = false, beforeSubmit = () => {} } = {}) {
   const milestones = [...(tender.milestones ?? [])]
     .sort((a, b) => a.position - b.position)
     .map((m) => BigInt(m.amount_lovelace));
@@ -35,18 +36,36 @@ export async function lockTender(tender) {
       `wallet.json is not this tender's buyer (tender says ${tender.buyer_key_hash.slice(0, 10)}…).`,
     );
   }
-  // The auditor co-signs every release. Default: the buyer's own key (as in the first tests).
-  const auditor = HEX56.test(tender.auditor_key_hash ?? "") ? tender.auditor_key_hash.toLowerCase() : buyer;
+  // Escrow v2 always uses a separate auditor signer.
+  const auditorWallet = walletFrom("auditor.json", prov);
+  const auditor = await keyHashOf(auditorWallet);
+  if (auditor === buyer) throw new Error("Escrow v2 requires a separate auditor wallet.");
+  if (tender.auditor_key_hash && tender.auditor_key_hash.toLowerCase() !== auditor) throw new Error("Auditor wallet does not match the tender.");
 
-  const { address } = escrowScript();
+  const utxos = await wallet.getUtxos();
+  const available = utxos.reduce((sum, u) => sum + BigInt(u.output.amount.find(a => a.unit === "lovelace")?.quantity ?? 0), 0n);
+  if (available <= total + RESERVE) throw new Error(`Platform wallet has ${ada(available)} ADA, but tender ${tender.id} needs ${ada(total)} ADA plus fees. Fund wallet.json on Cardano preprod; the connected browser wallet is not the funding wallet.`);
+  const { address } = escrowScript(2);
+
   const datum = buildDatum({ buyer, auditor, vendor: null, milestones, paid: 0 });
-  const unsigned = await new MeshTxBuilder({ fetcher: prov, submitter: prov })
-    .txOut(address, [{ unit: "lovelace", quantity: total.toString() }])
+  const collateral = utxos.filter(u => u.output.amount.length === 1 && u.output.amount[0].unit === "lovelace" && BigInt(u.output.amount[0].quantity) >= 5_000_000n).sort((a,b) => Number(BigInt(a.output.amount[0].quantity) - BigInt(b.output.amount[0].quantity)))[0];
+  if (!collateral) throw new Error("Create a separate pure ADA collateral UTxO of at least 5 ADA.");
+  const spendable = utxos.filter(u => u.input.txHash !== collateral.input.txHash || u.input.outputIndex !== collateral.input.outputIndex);
+  let unsigned;
+  try {
+    unsigned = await new MeshTxBuilder({ fetcher: prov, submitter: prov })
+    .txOut(address, [{ unit: "lovelace", quantity: (total + RESERVE).toString() }])
     .txOutInlineDatumValue(datum)
     .changeAddress(await wallet.getChangeAddress())
-    .selectUtxosFrom(await wallet.getUtxos())
+    .selectUtxosFrom(spendable)
     .complete();
-  const txHash = await wallet.submitTx(await wallet.signTx(unsigned));
+  } catch (error) {
+    throw new Error(`Could not build escrow transaction: ${error?.message ?? error?.failure ?? String(error)}. Platform wallet: ${ada(available)} ADA; budget: ${ada(total)} ADA. Check fees, minimum output and spendable UTxOs.`, { cause: error });
+  }
+  if (preflight) return { available, total };
+  const signed = await wallet.signTx(unsigned);
+  beforeSubmit();
+  const txHash = await wallet.submitTx(signed);
   return { txHash, total, milestones, auditor, buyer };
 }
 

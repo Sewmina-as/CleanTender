@@ -1,252 +1,43 @@
 "use client";
-import { useRef, useState } from "react";
+import Link from "next/link";
+import { useEffect, useState } from "react";
+import { motion, MotionConfig, AnimatePresence } from "framer-motion";
 import SiteHeader from "./components/SiteHeader";
-import {
-  motion, AnimatePresence, MotionConfig, useScroll, useSpring, useTransform,
-  useMotionValueEvent, useAnimationControls, type MotionValue,
-} from "framer-motion";
+import { listTenders, type Tender } from "@/lib/api";
+import { useAuth } from "@/lib/authContext";
 
-const ease = [0.22, 1, 0.36, 1] as const;
-const INK = "46,42,92", MUTED = "111,108,133", WHITE = "255,255,255";
-const nav: [string, string][] = [["Home", "#top"], ["The problem", "#problem"], ["How it works", "#how"], ["Features", "#features"], ["Tenders", "/tenders"], ["Audit Portal", "/admin"]];
-const stack = ["Midnight", "Cardano", "Zero-knowledge proofs", "Smart-contract escrow", "Milestone payments", "Public audit trail"];
-const headline = ["Fair tenders.", "Sealed until", "the deadline."];
-const steps = [
-  { tag: "Midnight", t: "Vendors seal their bids", d: "Each bid is locked with zero-knowledge proofs. Nobody sees a price, not the buyer and not the platform.",
-    rows: [["Vendor A", "▮▮▮▮▮▮ sealed"], ["Vendor B", "▮▮▮▮▮▮ sealed"], ["Vendor C", "▮▮▮▮▮▮ sealed"]] },
-  { tag: "Midnight", t: "The deadline passes, bids open", d: "Sealed bids open together. Vendors prove they meet the requirements without exposing company data.",
-    rows: [["Registered business", "Proof valid"], ["Tax clearance", "Proof valid"], ["No conflict of interest", "Proof valid"]] },
-  { tag: "Cardano", t: "The winner is funded in escrow", d: "The award is recorded and the contract value is locked in a Cardano smart contract.",
-    rows: [["Contract value", "LKR 82,000,000"], ["Status", "Locked in escrow"], ["Release rule", "Per verified milestone"]] },
-  { tag: "Cardano", t: "Funds release by milestone", d: "Each verified milestone releases its share, and every payment lands on a public audit trail.",
-    rows: [["Mobilisation", "25% released", 1], ["Construction", "50% released", 1], ["Handover", "25% pending", 0]] },
+const nav: [string,string][] = [["Platform","#platform"],["How it works","#process"],["Tenders","/tenders"]];
+const stages = [
+  {title:"Publish a tender", chain:"Buyer · Cardano", text:"Define the scope, budget, milestones and bidding deadlines. The platform coordinates tender deployment and escrow funding.", detail:"Budget and milestones defined", icon:"01"},
+  {title:"Submit sealed bids", chain:"Vendor · Midnight", text:"Submit a cryptographic commitment before the deadline. Keep your private receipt to reveal the bid later.", detail:"Bid commitments recorded", icon:"02"},
+  {title:"Reveal and award", chain:"Midnight · Relay", text:"Vendors reveal their bids. The contract determines the eligible winning bid, and the relay coordinates the Cardano award.", detail:"Winning bid relayed", icon:"03"},
+  {title:"Verify and settle", chain:"Auditor · Cardano", text:"Buyer and independent auditor approve completed milestones. The worker submits payments and settles the remaining escrow.", detail:"Authorized milestone payment", icon:"04"},
 ];
-const services = [
-  { t: "Sealed-Bid Submission", i: "🔒", d: "Bids are cryptographically sealed at submission and stay unreadable until the deadline passes." },
-  { t: "Compliance Verification", i: "✔", d: "Zero-knowledge proofs confirm a vendor meets tender requirements without exposing private company data." },
-  { t: "Milestone Escrow", i: "◈", d: "Grant and contract funds are locked on Cardano and released step by step as milestones are verified." },
-  { t: "Public Audit Trail", i: "▥", d: "Every award and payment is recorded on an immutable ledger that auditors and the public can check." },
+const roles = [
+  {title:"Buyers", code:"01 / PROCUREMENT", text:"Create opportunities, track awards, review milestones and monitor escrow settlement.", action:"Buyer sign in", href:"/login"},
+  {title:"Vendors", code:"02 / OPPORTUNITIES", text:"Find relevant tenders, submit sealed commitments and manage your reveal receipts.", action:"Explore tenders", href:"/tenders"},
+  {title:"Auditors", code:"03 / ASSURANCE", text:"Review recorded chain activity and independently authorize eligible payments.", action:"Sign in to review", href:"/login"},
+  {title:"Administrators", code:"04 / OPERATIONS", text:"Provision accounts, monitor relay jobs and investigate operational failures.", action:"Sign in to manage", href:"/login"},
 ];
-const stats = [["10–20%", "Budget lost to tender manipulation"], ["0", "Bids visible before the deadline"], ["2", "Chains working together"]];
-
-/* Words start as black redaction blocks and are declassified as you scroll. */
-function Word({ w, p, a, b, tone }: { w: string; p: MotionValue<number>; a: number; b: number; tone: string }) {
-  const color = useTransform(p, [a, b], [`rgba(${tone},0)`, `rgba(${tone},1)`]);
-  const backgroundColor = useTransform(p, [a, b], [`rgba(${tone},.9)`, `rgba(${tone},0)`]);
-  return <><motion.span className="w" style={{ color, backgroundColor }}>{w}</motion.span>{" "}</>;
-}
-function ScrollWords({ text, tone = INK }: { text: string; tone?: string }) {
-  const ref = useRef<HTMLSpanElement>(null);
-  const { scrollYProgress: p } = useScroll({ target: ref, offset: ["start 0.92", "end 0.5"] });
-  const ws = text.split(" ");
-  return (
-    <span ref={ref} className="sw">
-      {ws.map((w, i) => {
-        const a = (i / ws.length) * 0.8;
-        return <Word key={i} w={w} p={p} a={a} b={a + 0.2} tone={tone} />;
-      })}
-    </span>
-  );
-}
-
-function Chip({ className, d, delay, children }: { className: string; d: number; delay: number; children: React.ReactNode }) {
-  return (
-    <motion.div className={`chip ${className}`} initial={{ opacity: 0, scale: 0.9 }}
-      animate={{ opacity: 1, scale: 1, y: [0, -7, 0] }}
-      transition={{ opacity: { delay }, scale: { delay, duration: 0.7, ease }, y: { duration: d, repeat: Infinity, ease: "easeInOut", delay } }}>
-      {children}
-    </motion.div>
-  );
-}
-
-/* A sealed tender envelope that refuses to open early. */
-function Envelope() {
-  const flap = useAnimationControls();
-  const [denied, setDenied] = useState(false);
-  const tap = () => {
-    flap.start({ rotateX: [0, -38, 0], transition: { duration: 0.7, ease } });
-    setDenied(true);
-    setTimeout(() => setDenied(false), 2000);
-  };
-  return (
-    <motion.button className="env" onClick={tap} aria-label="Try to open the sealed tender"
-      initial={{ y: 60, opacity: 0, rotate: -4 }} animate={{ y: 0, opacity: 1, rotate: -4 }}
-      whileHover={{ rotate: -1, scale: 1.03 }} transition={{ duration: 1.1, ease, delay: 0.5 }}>
-      <motion.span className="flap" animate={flap} />
-      <motion.span className="wax" animate={{ boxShadow: ["0 0 0 0 rgba(255,127,30,.5)", "0 0 0 16px rgba(255,127,30,0)"] }}
-        transition={{ duration: 2.2, repeat: Infinity }}>🔒</motion.span>
-      <span className="env-text">
-        <small>Tender CT-0417</small>
-        <b>{denied ? "Sealed until the deadline" : "LKR ▮▮▮▮▮▮▮"}</b>
-      </span>
-    </motion.button>
-  );
-}
-
-function Step({ s, i, p }: { s: (typeof steps)[number]; i: number; p: MotionValue<number> }) {
-  const a = i / 4, b = (i + 1) / 4;
-  const range = [Math.max(0, a - 0.1), a, b, Math.min(1, b + 0.1)];
-  const first = i === 0, last = i === 3;
-  const opacity = useTransform(p, range, [first ? 1 : 0.22, 1, 1, last ? 1 : 0.22]);
-  const x = useTransform(p, range, [first ? 14 : 0, 14, 14, last ? 14 : 0]);
-  return (
-    <motion.li className="step" style={{ opacity, x }}>
-      <span className="tag">{s.tag}</span>
-      <h3>{s.t}</h3>
-      <p>{s.d}</p>
-    </motion.li>
-  );
-}
-
-function HowItWorks() {
-  const ref = useRef<HTMLElement>(null);
-  const { scrollYProgress: p } = useScroll({ target: ref, offset: ["start start", "end end"] });
-  const [idx, setIdx] = useState(0);
-  const fill = useSpring(p, { stiffness: 120, damping: 24 });
-  useMotionValueEvent(p, "change", (v) => setIdx(Math.min(3, Math.max(0, Math.floor(v * 4)))));
-  const s = steps[idx];
-  return (
-    <section id="how" ref={ref} className="how">
-      <div className="how-stick container">
-        <div>
-          <h2>How a tender runs on CleanTender</h2>
-          <ol className="steps">{steps.map((st, i) => <Step key={st.t} s={st} i={i} p={p} />)}</ol>
-        </div>
-        <div className="stage-card">
-          <motion.div className="rail" style={{ scaleY: fill }} />
-          <AnimatePresence mode="wait">
-            <motion.div key={idx} initial={{ opacity: 0, y: 28 }} animate={{ opacity: 1, y: 0 }} exit={{ opacity: 0, y: -20 }} transition={{ duration: 0.45, ease }}>
-              <span className="tag">{s.tag}</span>
-              <h3>{s.t}</h3>
-              {s.rows.map(([l, v, f], r) => (
-                <motion.div className="row" key={l} initial={{ opacity: 0, x: 20 }} animate={{ opacity: 1, x: 0 }} transition={{ delay: 0.15 + r * 0.12, duration: 0.5, ease }}>
-                  <span>{l}</span><b>{v}</b>
-                  {f !== undefined && <i className="meter"><motion.u initial={{ scaleX: 0 }} animate={{ scaleX: Number(f) }} transition={{ delay: 0.5 + r * 0.12, duration: 0.8, ease }} /></i>}
-                </motion.div>
-              ))}
-            </motion.div>
-          </AnimatePresence>
-        </div>
-      </div>
-    </section>
-  );
-}
-
-export default function Home() {
-  const { scrollY, scrollYProgress } = useScroll();
-  const progress = useSpring(scrollYProgress, { stiffness: 120, damping: 24 });
-  const sunY = useTransform(scrollY, [0, 600], [0, 70]);
-  const [stuck, setStuck] = useState(false);
-  const [on, setOn] = useState(0);
-  useMotionValueEvent(scrollY, "change", (v) => setStuck(v > 24));
-
-  return (
-    <MotionConfig reducedMotion="user">
-      <motion.div className="progress" style={{ scaleX: progress }} />
-      <div id="top" />
-      <SiteHeader links={nav} stuck={stuck} />
-
-      <header className="hero-wrap">
-        <section className="hero container">
-          <div className="hero-copy">
-            <span className="pill">#Corruption-free procurement</span>
-            <h1>
-              {headline.map((l, i) => (
-                <span className="line" key={l}>{l}
-                  <motion.span className="bar" initial={{ scaleX: 1 }} animate={{ scaleX: 0 }} transition={{ duration: 0.9, ease, delay: 0.3 + i * 0.25 }} />
-                </span>
-              ))}
-            </h1>
-            <motion.p initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 1.3, duration: 0.8 }}>
-              Vendors submit mathematically sealed bids. The winner’s funds lock in escrow. No price leaks and no money moves before a milestone is met.
-            </motion.p>
-            <motion.div className="hero-actions" initial={{ opacity: 0 }} animate={{ opacity: 1 }} transition={{ delay: 1.5, duration: 0.8 }}>
-              <a className="btn" href="/tenders">Browse Tenders</a>
-              <a className="link" href="#how">See how it works</a>
-            </motion.div>
-          </div>
-
-          <div className="stage">
-            <motion.div className="sun" style={{ y: sunY }} initial={{ scale: 0.8, opacity: 0 }} animate={{ scale: 1, opacity: 1 }} transition={{ duration: 1.4, ease }} />
-            <Envelope />
-            <Chip className="chip-b" d={6.5} delay={1.6}><b>LKR 82M</b><small>Locked in escrow</small></Chip>
-            <Chip className="chip-c" d={7} delay={1.8}>
-              <small>Milestones verified</small>
-              <div className="bars">
-                {[30, 45, 80, 55, 90].map((h, i) => (
-                  <motion.i key={i} initial={{ height: 0 }} animate={{ height: `${h}%` }} transition={{ delay: 2.2 + i * 0.1, duration: 0.8, ease }} />
-                ))}
-              </div>
-            </Chip>
-          </div>
-        </section>
-      </header>
-
-      <section className="container logos card">
-        <h2>Privacy from Midnight. Public assurance from Cardano.</h2>
-        <div>{stack.map((l) => <span key={l}>{l}</span>)}</div>
-      </section>
-
-      <section id="problem" className="container about">
-        <div className="about-art">
-          <div className="blob">
-            {["Vendor A", "Vendor B", "Vendor C"].map((v, i) => (
-              <motion.div key={v} className="mini" initial={{ opacity: 0, x: -30 }} whileInView={{ opacity: 1, x: 0 }}
-                viewport={{ once: true }} transition={{ delay: i * 0.15, duration: 0.7, ease }}>
-                <span>{v}</span><b>🔒 ▮▮▮▮▮▮</b>
-              </motion.div>
-            ))}
-          </div>
-          <motion.div className="badge" initial={{ scale: 0, rotate: -40 }} whileInView={{ scale: 1, rotate: 0 }}
-            viewport={{ once: true }} transition={{ type: "spring", stiffness: 140, damping: 14 }}>
-            <b>100%</b>Sealed until the deadline
-          </motion.div>
-        </div>
-        <div>
-          <span className="eyebrow">The problem</span>
-          <h2><ScrollWords text="Tender leaks quietly cost 10–20% of your budget." /></h2>
-          <p className="muted"><ScrollWords tone={MUTED} text="Envelopes, emails and central databases all depend on someone not peeking. In Sri Lanka and other emerging markets, insider bid leakage and opaque milestone tracking lead to rigged awards, delayed projects and funds that can’t be recovered. CleanTender removes trust from the process." /></p>
-        </div>
-      </section>
-
-      <HowItWorks />
-
-      <section id="features" className="container services">
-        <span className="eyebrow">Platform features</span>
-        <h2><ScrollWords text="One tender, four layers of protection" /></h2>
-        <div className="grid">
-          {services.map((s, i) => (
-            <motion.article key={s.t} tabIndex={0} className={`card svc ${on === i ? "on" : ""}`}
-              onMouseEnter={() => setOn(i)} onFocus={() => setOn(i)} whileHover={{ y: -6 }} transition={{ type: "spring", stiffness: 300, damping: 24 }}>
-              {on === i && <motion.div layoutId="svc-bg" className="svc-bg" transition={{ type: "spring", stiffness: 260, damping: 30 }} />}
-              <span className="ico">{s.i}</span>
-              <h3>{s.t}</h3>
-              <p>{s.d}</p>
-            </motion.article>
-          ))}
-        </div>
-      </section>
-
-      <section id="demo" className="band">
-        <div className="container">
-          <h2><ScrollWords tone={WHITE} text="Remove trust from procurement" /></h2>
-          <p><ScrollWords tone="228,225,245" text="Buyers, NGOs and institutions get a tender nobody can tamper with. Vendors get a fair contest and guaranteed funding once they win. Auditors get a record that can’t be edited." /></p>
-          <dl>
-            {stats.map(([n, l], i) => (
-              <div key={l}>
-                <dt>{n}<motion.span className="seal" initial={{ scaleX: 1 }} whileInView={{ scaleX: 0 }} viewport={{ once: true, amount: 1 }} transition={{ duration: 0.9, ease, delay: 0.3 + i * 0.25 }} /></dt>
-                <dd>{l}</dd>
-              </div>
-            ))}
-          </dl>
-          <a className="btn btn-light" href="mailto:hello@cleantender.example">Request a demo</a>
-        </div>
-      </section>
-
-      <footer className="footer container">
-        <span className="logo"><span className="logo-mark" />CleanTender</span>
-        <small>Sealed bids on Midnight. Escrow on Cardano.</small>
-      </footer>
-    </MotionConfig>
-  );
+const features = [
+  {code:"01",title:"Confidential by design",text:"Midnight bid commitments separate submission from disclosure. Vendors control the reveal using their private receipt.",tag:"MIDNIGHT"},
+  {code:"02",title:"Accountable funding",text:"Cardano escrow ties payments to the awarded amount and approved milestones, with remaining funds settled according to contract rules.",tag:"CARDANO"},
+  {code:"03",title:"Independent oversight",text:"Separate buyer, auditor and administrator permissions support review without giving every operator payment authority.",tag:"ROLE-BASED ACCESS"},
+];
+function Reveal({children}:{children:React.ReactNode}){return <motion.div initial={{opacity:0,y:14}} whileInView={{opacity:1,y:0}} viewport={{once:true,amount:.15}} transition={{duration:.4}}>{children}</motion.div>}
+export default function Home(){
+  const {user,isLoading}=useAuth();const [stage,setStage]=useState(0);const [tenders,setTenders]=useState<Tender[]|null>(null);const [error,setError]=useState(false);const [retry,setRetry]=useState(0);
+  useEffect(()=>{let active=true;setError(false);setTenders(null);listTenders({status:"open"}).then(rows=>{if(active)setTenders(rows.filter(t=>t.status==="open"&&new Date(t.bidding_end).getTime()>Date.now()).sort((a,b)=>new Date(a.bidding_end).getTime()-new Date(b.bidding_end).getTime()).slice(0,3));}).catch(()=>{if(active)setError(true)});return()=>{active=false}},[retry]);
+  const primary=user?`/dashboard/${user.role}`:"/register";
+  return <MotionConfig reducedMotion="user"><SiteHeader links={nav}/><main className="landing" id="top">
+    <section className="lp-hero"><div className="lp-grid-bg" aria-hidden="true"/><div className="lp-container lp-hero-grid"><motion.div initial={{opacity:0,y:16}} animate={{opacity:1,y:0}} transition={{duration:.55}} className="lp-hero-copy"><div className="lp-eyebrow lp-hero-kicker"><i/> HOROSYX / PROCUREMENT TECHNOLOGY</div><h1>Trust the process.<br/><em>Not the promises.</em></h1><p>CleanTender connects confidential bidding, milestone-based escrow and independent oversight in one procurement workspace.</p><div className="lp-actions"><Link href="/tenders" className="lp-button lp-primary">Explore tenders <span>↗</span></Link>{!isLoading&&<Link className="lp-button lp-outline" href={primary}>{user?"Open workspace":"Get started"} <span>→</span></Link>}</div><div className="lp-hero-foot"><span>Midnight commitments</span><span>Cardano escrow</span><span>Four dedicated roles</span></div></motion.div>
+    <motion.div initial={{opacity:0,y:22}} animate={{opacity:1,y:0}} transition={{duration:.65,delay:.12}} className="lp-visual"><div className="lp-visual-head"><div><small>PROCUREMENT LIFECYCLE</small><h2>From bid to settlement</h2></div><span className="lp-demo">Illustration</span></div><div className="lp-visual-track">{stages.map(s=><div className="lp-visual-row" key={s.title}><div className="lp-step-dot">{s.icon}</div><div><strong>{s.title}</strong><small>{s.chain}</small></div><span className="lp-row-mark" aria-hidden="true">↘</span></div>)}</div><div className="lp-visual-bottom"><span><i/> Confidential submission</span><span>Authorized settlement <b>↗</b></span></div></motion.div></div></section>
+    <div className="lp-network"><div className="lp-container lp-network-inner"><span>BUILT AROUND TWO NETWORKS</span><div><b className="lp-network-symbol">◈</b><strong>Midnight</strong><small>Confidential bidding</small></div><div><b className="lp-network-symbol">⠿</b><strong>Cardano</strong><small>Programmable escrow</small></div></div></div>
+    <section id="platform" className="lp-section lp-container"><Reveal><div className="lp-section-head"><div><span className="lp-eyebrow">THE PLATFORM</span><h2>Procurement with<br/>accountability built in.</h2></div><p>Designed to keep bids confidential during submission, coordinate awards and make payment decisions traceable.</p></div></Reveal><div className="lp-feature-grid">{features.map(f=><Reveal key={f.code}><article className="lp-feature"><div className="lp-feature-top"><span>{f.code}</span><small>{f.tag}</small></div><div className="lp-feature-art" aria-hidden="true"><i/><i/><i/></div><h3>{f.title}</h3><p>{f.text}</p></article></Reveal>)}</div></section>
+    <section id="process" className="lp-process"><div className="lp-container lp-section"><Reveal><span className="lp-eyebrow">THE LIFECYCLE</span><h2>One process. Four clear stages.</h2><p className="lp-lead">Explore how the platform coordinates procurement without skipping human approvals.</p></Reveal><div className="lp-process-grid"><div className="lp-stage-buttons" aria-label="Lifecycle stages">{stages.map((s,i)=><button type="button" className={stage===i?"selected":""} aria-pressed={stage===i} key={s.title} onClick={()=>setStage(i)}><span>{s.icon}</span><strong>{s.title}</strong><b>→</b></button>)}</div><div className="lp-stage-content"><AnimatePresence mode="wait"><motion.div key={stage} initial={{opacity:0,y:8}} animate={{opacity:1,y:0}} exit={{opacity:0,y:-8}} transition={{duration:.2}}><span className="lp-eyebrow">{stages[stage].chain}</span><h3>{stages[stage].title}</h3><p>{stages[stage].text}</p><div className="lp-stage-detail"><i/> {stages[stage].detail}</div></motion.div></AnimatePresence><div className="lp-stage-progress" aria-hidden="true">{stages.map((s,i)=><span key={s.title} className={i<=stage?"filled":""}/>)}</div><small>Illustrative process · Not a live transaction</small></div></div></div></section>
+    <section className="lp-container lp-section" id="opportunities"><div className="lp-section-head"><div><span className="lp-eyebrow">MARKETPLACE</span><h2>Open opportunities.</h2></div><Link className="lp-text-link" href="/tenders">View tender directory →</Link></div><div aria-live="polite">{error?<div className="lp-state">The tender directory is temporarily unavailable. <button className="dash-secondary" onClick={()=>setRetry(v=>v+1)}>Retry</button></div>:tenders===null?<div className="lp-tender-grid">{[0,1,2].map(i=><div key={i} className="dash-skeleton" aria-label="Loading tenders"/>)}</div>:tenders.length===0?<div className="lp-state">No open opportunities are available right now. <Link className="lp-text-link" href="/tenders">Browse all published tenders →</Link></div>:<div className="lp-tender-grid">{tenders.map(t=><Link key={t.id} href={`/tenders/${t.id}`} className="lp-tender"><div className="lp-tender-top"><span>{t.category||"General"}</span><span className="lp-open">Open</span></div><h3>{t.title}</h3><p>{t.description}</p><div className="lp-tender-meta"><div><small>Budget</small><strong>{(t.budget_lovelace/1e6).toLocaleString(undefined,{maximumFractionDigits:6})} ADA</strong></div><div><small>Bid deadline</small><strong>{new Date(t.bidding_end).toLocaleDateString()}</strong></div></div><span className="lp-text-link">View tender →</span></Link>)}</div>}</div></section>
+    <section className="lp-roles lp-section"><div className="lp-container"><Reveal><span className="lp-eyebrow">PURPOSE-BUILT WORKSPACES</span><h2>Every role has a place.</h2><p className="lp-lead">Separate tools for the people who buy, supply, verify and operate.</p></Reveal><div className="lp-role-grid">{roles.map((r,i)=><article key={r.title} className="lp-role"><small>{r.code}</small><h3>{r.title}</h3><p>{r.text}</p><Link className="lp-text-link" href={user?i===0&&user.role==="buyer"?"/tenders/new":i===1?"/tenders":i===2&&user.role==="auditor"||i===3&&user.role==="admin"?`/dashboard/${user.role}`:r.href==="/register"||r.href==="/login"?`/dashboard/${user.role}`:r.href:r.href}>{user?(i===1?"Explore tenders":i===0&&user.role==="buyer"?"Create a tender":"Open workspace"):r.action} →</Link></article>)}</div></div></section>
+    <section className="lp-container lp-section"><div className="lp-cta"><div><span className="lp-eyebrow">GET STARTED</span><h2>Make your next tender<br/>more accountable.</h2><p>Explore the platform and its procurement workflow. This release uses test networks; do not use production funds.</p></div><Link className="lp-button lp-primary" href={primary}>{user?"Open workspace":"Create an account"} →</Link></div></section>
+    <footer className="lp-footer"><div className="lp-container"><div className="lp-footer-main"><div><Link className="logo" href="/"><span className="logo-mark"/>CleanTender</Link><p>Confidential bidding. Accountable settlement.</p><div className="lp-brand-credit"><span> A Horosyx project</span><strong>Team Horous</strong><small>Project credit: Achintha Sewmina Gamage</small></div></div><nav aria-label="Footer"><Link href="/tenders">Tender directory</Link><a href="#platform">Platform</a><a href="#process">How it works</a><Link href={user?primary:"/login"}>{user?"Workspace":"Sign in"}</Link></nav></div><div className="lp-footer-bottom"><span>© {new Date().getFullYear()} Horosyx · CleanTender</span><span>Testnet release candidate</span></div></div></footer>
+  </main></MotionConfig>
 }

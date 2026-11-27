@@ -23,6 +23,8 @@ export default function UserNav() {
     <div style={{ position: "relative", display: "inline-block" }}>
       <button
         type="button"
+        aria-expanded={open}
+        aria-label="Account menu"
         onClick={() => setOpen(!open)}
         style={{
           display: "flex",
@@ -38,7 +40,7 @@ export default function UserNav() {
         }}
       >
         <span>{badge.icon}</span>
-        <span style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
+        <span className="user-nav-name" style={{ maxWidth: 120, overflow: "hidden", textOverflow: "ellipsis", whiteSpace: "nowrap" }}>
           {user.organization || user.full_name}
         </span>
         <span
@@ -84,6 +86,7 @@ export default function UserNav() {
             )}
           </div>
 
+          <Link href={`/dashboard/${user.role}`} className="menu-link" onClick={()=>setOpen(false)}>Workspace</Link>
           {(user.role === "buyer" || user.role === "admin") && (
             <Link href="/tenders?view=mine" className="menu-link" onClick={() => setOpen(false)}>
               📋 My tenders

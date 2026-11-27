@@ -15,7 +15,7 @@ export default function RegisterPage() {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
-  const [role, setRole] = useState<UserRole>("buyer");
+  const role: UserRole = "vendor";
   const [organization, setOrganization] = useState("");
   const [walletAddress, setWalletAddress] = useState(address || "");
   const [loading, setLoading] = useState(false);
@@ -31,8 +31,8 @@ export default function RegisterPage() {
     if (!email.trim() || !email.includes("@")) {
       return setError("Please enter a valid email address.");
     }
-    if (password.length < 6) {
-      return setError("Password must be at least 6 characters.");
+    if (password.length < 12) {
+      return setError("Password must be at least 12 characters.");
     }
 
     setLoading(true);
@@ -45,7 +45,7 @@ export default function RegisterPage() {
         organization: organization.trim() || undefined,
         wallet_address: walletAddress.trim() || undefined,
       });
-      router.push("/tenders");
+      router.replace("/dashboard/vendor");
     } catch (err) {
       setError(err instanceof Error ? err.message : "Registration failed.");
     } finally {
@@ -57,18 +57,9 @@ export default function RegisterPage() {
     <>
     <SiteHeader />
     <main className="container page page-narrow">
-      <PageHeader title="Create CleanTender Account" intro="Register as a Buyer (issuing tenders), Vendor (submitting confidential bids), or Public Auditor." />
+      <PageHeader title="Create CleanTender Account" intro="Register as a vendor. Buyer, auditor and administrator accounts are provisioned by an administrator." />
 
       <form onSubmit={onSubmit} className="form" noValidate>
-        <label className="field">
-          Role
-          <select value={role} onChange={(e) => setRole(e.target.value as UserRole)}>
-            <option value="buyer">🏛 Buyer — Procurement Authority / Government / NGO</option>
-            <option value="vendor">💼 Vendor — Contractor / Supplier / Bidder</option>
-            <option value="auditor">🔍 Auditor — Integrity Commission / Public Watchdog</option>
-          </select>
-        </label>
-
         <label className="field">
           Full Name
           <input
@@ -83,7 +74,7 @@ export default function RegisterPage() {
           <input
             value={organization}
             onChange={(e) => setOrganization(e.target.value)}
-            placeholder={role === "buyer" ? "e.g. Ministry of Health" : "e.g. Apex Engineering Ltd"}
+            placeholder="e.g. Apex Engineering Ltd"
           />
         </label>
 
@@ -103,7 +94,7 @@ export default function RegisterPage() {
             type="password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
-            placeholder="At least 6 characters"
+            placeholder="At least 12 characters"
           />
         </label>
 

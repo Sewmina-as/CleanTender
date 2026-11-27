@@ -6,7 +6,8 @@
 // The backend recomputes both at reveal (app/services/bid_commitments.py), so the two must match.
 
 export type BidReceipt = {
-  version: 2;
+  version: 2 | 3; // 3 = Midnight mode (sealed for contract v2; payout key is part of the seal)
+  payoutKey?: string;
   tenderId: number;
   secret: string;
   bidderKey: string;
@@ -16,7 +17,7 @@ export type BidReceipt = {
   placedAt: string;
 };
 
-const storageKey = (tenderId: number) => `cleantender:bid-receipt:${tenderId}`;
+const storageKey = (tenderId: number) => {const user=JSON.parse(window.localStorage.getItem("cleantender_user")||"null");if(!user||user.role!=="vendor")throw new Error("Vendor sign-in required");return `cleantender:bid-receipt:user:${user.id}:${tenderId}`;};
 
 export function randomSecret(): string {
   const bytes = new Uint8Array(32);
@@ -40,9 +41,12 @@ export const commitmentFor = (secret: string, lovelace: number) =>
   sha256Hex(`cleantender:bid:${secret.toLowerCase()}:${lovelace}`);
 
 export function adaToLovelace(ada: string): number | null {
-  const n = parseFloat(ada.trim());
-  if (!Number.isFinite(n) || n <= 0) return null;
-  return Math.round(n * 1_000_000);
+  const clean = ada.trim();
+  if (!/^\d+(?:\.\d{1,6})?$/.test(clean)) return null;
+  const [whole, frac = ""] = clean.split(".");
+  const units = BigInt(whole) * BigInt(1000000) + BigInt(frac.padEnd(6, "0"));
+  if (units <= BigInt(0) || units > BigInt("45000000000000000") || units > BigInt(Number.MAX_SAFE_INTEGER)) return null;
+  return Number(units);
 }
 
 export function saveReceipt(receipt: BidReceipt): boolean {
@@ -59,7 +63,7 @@ export function loadReceipt(tenderId: number): BidReceipt | null {
     const raw = window.localStorage.getItem(storageKey(tenderId));
     if (!raw) return null;
     const r = JSON.parse(raw) as BidReceipt;
-    return r && r.version === 2 && r.tenderId === tenderId && r.secret ? r : null;
+    return r && (r.version === 2 || r.version === 3) && r.tenderId === tenderId && r.secret ? r : null;
   } catch {
     return null;
   }
@@ -68,7 +72,7 @@ export function loadReceipt(tenderId: number): BidReceipt | null {
 export function parseReceipt(text: string, tenderId: number): BidReceipt | null {
   try {
     const r = JSON.parse(text) as BidReceipt;
-    if (r?.version !== 2 || r.tenderId !== tenderId || !/^[0-9a-f]{64}$/i.test(r.secret)) return null;
+    if ((r?.version !== 2 && r?.version !== 3) || r.tenderId !== tenderId || !/^[0-9a-f]{64}$/i.test(r.secret)) return null;
     return r;
   } catch {
     return null;
@@ -139,3 +143,46 @@ export function paymentKeyHash(address: string | null | undefined): string | nul
   if (![0, 2, 4, 6].includes(type)) return null; // payment part is a script, not a key
   return toHex(Uint8Array.from(bytes.slice(1, 29)));
 }
+
+// ---- Midnight mode (contract v2) ------------------------------------------------------------
+// Byte-for-byte what tender.compact checks with persistentHash:
+//   bidderKey  = SHA-256(secret)
+//   commitment = SHA-256(le8(tenderId) || secret || le8(amount) || payoutKey)
+const fromHex = (h: string) => Uint8Array.from((h.match(/../g) ?? []).map((b) => parseInt(b, 16)));
+
+function le8(n: number): Uint8Array {
+  const out = new Uint8Array(8);
+  let v = BigInt(n);
+  for (let i = 0; i < 8; i++) {
+    out[i] = Number(v & BigInt(255));
+    v = v >> BigInt(8);
+  }
+  return out;
+}
+
+async function sha256Bytes(bytes: Uint8Array): Promise<string> {
+  const copy = new ArrayBuffer(bytes.length); // a plain ArrayBuffer satisfies every TS lib version
+  new Uint8Array(copy).set(bytes);
+  const hash = await window.crypto.subtle.digest("SHA-256", copy);
+  return toHex(new Uint8Array(hash));
+}
+
+export const midnightBidderKey = (secretHex: string) => sha256Bytes(fromHex(secretHex));
+
+export function midnightCommitment(tenderId: number, secretHex: string, lovelace: number, payoutHex: string) {
+  const parts = [le8(tenderId), fromHex(secretHex), le8(lovelace), fromHex(payoutHex)];
+  const all = new Uint8Array(parts.reduce((n, p) => n + p.length, 0));
+  let o = 0;
+  for (const p of parts) {
+    all.set(p, o);
+    o += p.length;
+  }
+  return sha256Bytes(all);
+}
+
+export type MidnightStatus = {
+  exists: boolean;
+  revealed: boolean;
+  bid: { state: string; error: string | null };
+  reveal: { state: string; error: string | null };
+};

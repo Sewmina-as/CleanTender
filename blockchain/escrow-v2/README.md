@@ -1,0 +1,3 @@
+# Escrow v2 (uncompiled source)
+
+Build this isolated contract with `aiken check && aiken build` using Aiken v1.1.24. The legacy v1 compiled blueprint remains in `../escrow`. Never copy the legacy blueprint here. The new source is intended to enforce the proportional award schedule, minimum milestone amounts, separate buyer/auditor signatures, preservation of escrow value and final refund. The pure arithmetic Aiken tests are included, but this compiler and live validator were not available in the preparation environment. Do not fund a tender until compilation and testnet acceptance checks succeed. See the root README for the custody model and verification limitations.

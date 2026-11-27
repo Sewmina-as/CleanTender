@@ -9,7 +9,7 @@ _lower = AfterValidator(lambda v: v.lower())
 Hex56 = Annotated[str, StringConstraints(pattern=r"^[0-9a-fA-F]{56}$"), _lower]
 Hex64 = Annotated[str, StringConstraints(pattern=r"^[0-9a-fA-F]{64}$"), _lower]
 
-MAX_LOVELACE = 45_000_000_000_000_000  # total ADA supply in lovelace
+MAX_LOVELACE = 9_007_199_254_740_991  # maximum exact JSON integer in the browser
 Lovelace = Annotated[int, "lovelace"]
 
 

@@ -55,6 +55,9 @@ class WinnerInfo(BaseModel):
     model_config = ConfigDict(populate_by_name=True, extra="ignore")
 
     contract_address: str = Field(alias="contractAddress")
+    tender_id: str | None = Field(default=None, alias="tenderId")
+    max_budget: str | None = Field(default=None, alias="maxBudget")
+    min_bid: str | None = Field(default=None, alias="minBid")
     reveal_end: str | None = Field(default=None, alias="revealEnd")
     checked_at: str | None = Field(default=None, alias="checkedAt")
     reveal_closed: bool = Field(alias="revealClosed")
@@ -94,7 +97,8 @@ def _invoke(contract_address: str) -> tuple[int, dict[str, object] | None, str]:
     if not _HEX64.match(contract_address):
         raise MidnightReadError("contract address is not 64 hex characters")
     template = settings.relayer_read_command
-    if re.search(r"\bbash\s+-l?c\b", template) and "{contract}" not in template:
+    shell_wrapper = bool(re.search(r"\bbash\s+-[il]*c\b", template))
+    if shell_wrapper and "{contract}" not in template:
         # `bash -c "cmd" extra` hands extra args to bash as $0/$1, never to the script.
         raise MidnightReadError(
             "RELAYER_READ_COMMAND uses bash -c, so put {contract} inside the quoted command, e.g. "
@@ -103,7 +107,7 @@ def _invoke(contract_address: str) -> tuple[int, dict[str, object] | None, str]:
     workdir = _workdir()
     legacy_file = (
         Path(workdir or ".") / settings.relayer_read_output_file
-        if settings.relayer_read_output_file
+        if settings.relayer_read_output_file and not shell_wrapper
         else None
     )
     with tempfile.TemporaryDirectory(prefix="ct-read-") as tmp:
@@ -111,7 +115,8 @@ def _invoke(contract_address: str) -> tuple[int, dict[str, object] | None, str]:
         try:
             # {out} is appended when the template does not use it; read-winner.ts takes it as argv[3].
             argv = build_argv(
-                settings.relayer_read_command, {"contract": contract_address, "out": out_path}
+                settings.relayer_read_command, {"contract": contract_address, "out": out_path},
+                optional=frozenset({"out"}) if shell_wrapper else frozenset(),
             )
         except CommandFailedToStart as exc:
             raise MidnightReadError(str(exc)) from exc
@@ -156,12 +161,14 @@ def read_state(contract_address: str) -> WinnerInfo:
 def read_winner(contract_address: str) -> WinnerInfo:
     """Final result. Raises the exceptions above instead of guessing."""
     code, data, tail = _invoke(contract_address)
-    if code == 2:
-        raise RevealWindowOpen()
-    if code == 3:
-        raise NoWinnerRevealed()
-    if code != 0:
+    if code not in (0, 2, 3):
         raise MidnightReadError(f"reader exited with code {code}: {tail}")
     info = _parse(data, contract_address)
+    if not info.reveal_closed:
+        raise RevealWindowOpen()
+    if not info.has_winner:
+        raise NoWinnerRevealed()
+    if code != 0:
+        raise MidnightReadError("Reader exit code disagrees with its result")
     logger.info("midnight read: revealClosed=%s hasWinner=%s", info.reveal_closed, info.has_winner)
     return info

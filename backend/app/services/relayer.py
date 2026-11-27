@@ -29,9 +29,10 @@ from app.core.config import settings
 from app.core.errors import AppError
 from app.core.process import CommandFailedToStart, CommandTimeout, build_argv, run_command
 from app.models.bid_index import BidIndex
+from app.models.midnight_job import MidnightJob
 from app.models.relay_job import RelayJob
 from app.models.tender import Tender
-from app.services import midnight, midnight_sync
+from app.services import midnight, midnight_sync, chain_actions, settlement
 from app.services.chain_events import record_event
 from app.services.tender_lifecycle import get_tender, transition
 
@@ -46,6 +47,10 @@ RELAYER_BACKOFF_SECONDS = 30
 
 class PermanentRelayError(Exception):
     """Retrying cannot help (bad data, no winner)."""
+
+
+class NoWinner(PermanentRelayError):
+    """Verified closed reveal without a winner."""
 
 
 class AmbiguousRelayError(Exception):
@@ -99,10 +104,11 @@ def create_job(db: Session, tender_id: int, now: datetime | None = None) -> Rela
 def enqueue_due_jobs(db: Session, now: datetime | None = None) -> list[int]:
     """Create a job for reveal tenders whose reveal_end has passed and that have no job."""
     now = now or _now()
+    cutoff = now - timedelta(seconds=settings.reveal_finality_grace_seconds if settings.midnight_mode else 0)
     ids = db.scalars(
         select(Tender.id).where(
             Tender.status == "reveal",
-            Tender.reveal_end <= now,
+            Tender.reveal_end <= cutoff,
             ~exists().where(RelayJob.tender_id == Tender.id),
         )
     ).all()
@@ -217,7 +223,7 @@ def _relay(escrow_tx: str, info: midnight.WinnerInfo) -> str:
             ) from exc
     if result.returncode != 0:
         tail = (result.stderr or result.stdout).strip()[-300:]
-        raise TransientRelayError(f"relay command exited with code {result.returncode}: {tail}")
+        raise AmbiguousRelayError(f"relay command exited with code {result.returncode}; check the chain before retrying: {tail}")
     matches = _TX_LINE.findall(result.stdout)
     if not matches:
         raise AmbiguousRelayError(
@@ -253,7 +259,7 @@ def read_winner_from_db(db: Session, tender_id: int, contract: str) -> midnight.
     ).first()
     db.rollback()  # read only; do not hold anything open during the slow relay command
     if best is None:
-        raise PermanentRelayError("no bids were revealed, so there is no winner")
+        raise NoWinner("no bids were revealed, so there is no winner")
     return midnight.WinnerInfo.model_validate(
         {
             "contractAddress": contract,
@@ -274,11 +280,20 @@ def _read_winner(db: Session, tender_id: int, contract: str) -> midnight.WinnerI
     if source != "midnight":
         raise PermanentRelayError(f"unknown WINNER_SOURCE {source!r}; use database or midnight")
     try:
-        return midnight.read_winner(contract)
-    except midnight.RevealWindowOpen as exc:
-        raise RevealStillOpen() from exc
-    except midnight.NoWinnerRevealed as exc:
-        raise PermanentRelayError("no bids were revealed, so there is no winner") from exc
+        info = midnight.read_state(contract)
+        tender = get_tender(db, tender_id)
+        if not info.reveal_closed:
+            raise RevealStillOpen()
+        if info.reveal_end != str(int(tender.reveal_end.timestamp())):
+            raise PermanentRelayError("Midnight reveal deadline does not match the tender")
+        if getattr(tender, "escrow_version", 1) == 2 and (info.tender_id != str(tender.id) or info.max_budget != str(tender.budget_lovelace) or info.min_bid != str(settlement.minimum_bid([m.amount_lovelace for m in tender.milestones]))):
+            raise PermanentRelayError("Midnight tender terms do not match the tender")
+        if not info.has_winner:
+            # Update from the actual ledger, not a stale DB index.
+            midnight_sync.apply_bids(db, tender_id, info.bids)
+            db.commit()
+            raise NoWinner("no bids were revealed, so there is no winner")
+        return info
     except midnight.MidnightReadError as exc:
         raise TransientRelayError(str(exc)) from exc
 
@@ -287,8 +302,29 @@ def _execute(
     db: Session, tender_id: int, contract: str, escrow_tx: str
 ) -> tuple[str, str, int, midnight.WinnerInfo]:
     """Read, validate, relay. Returns (tx_hash, payout_key, lowest_bid, reader result)."""
+    if settings.midnight_mode and _now() < get_tender(db, tender_id).reveal_end + timedelta(seconds=settings.reveal_finality_grace_seconds):
+        raise RevealStillOpen()
+    if settings.midnight_mode and db.scalar(select(MidnightJob.id).where(MidnightJob.tender_id == tender_id, MidnightJob.status.in_(("pending", "running")))) is not None:
+        raise RevealStillOpen()
     info = _read_winner(db, tender_id, contract)
     payout, bid = validate_winner(info, contract)
+    tender = get_tender(db, tender_id)
+    if bid > tender.budget_lovelace or info.reveal_end != str(int(tender.reveal_end.timestamp())):
+        raise PermanentRelayError("winner amount or reveal deadline does not match the tender")
+    if getattr(tender, "escrow_version", 1) == 1 and bid != tender.budget_lovelace:
+        raise PermanentRelayError(
+            "Legacy escrow cannot settle a winning bid below the budget. Do not relay; reconcile the escrow with an administrator."
+        )
+    if getattr(tender, "escrow_version", 1) == 2:
+        try:
+            settlement.settlement_plan([m.amount_lovelace for m in tender.milestones], bid)
+        except ValueError as exc:
+            raise PermanentRelayError(str(exc)) from exc
+    if not chain_actions.escrow_is_real(db, tender):
+        raise PermanentRelayError("Demo escrow cannot be relayed to Cardano; publish with a real escrow")
+    if chain_actions.state_of(db, tender, "refund").state in ("queued", "running"):
+        raise RevealStillOpen()
+    db.rollback()
     tx_hash = _relay(escrow_tx, info)
     return tx_hash, payout, bid, info
 
@@ -349,6 +385,20 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
             retry_in=timedelta(seconds=max(settings.worker_interval_seconds, 30)),
         )
         return Outcome(job_id, tender_id, "deferred", "reveal window still open")
+    except NoWinner as exc:
+        finish("failed", str(exc))
+        if settings.auto_settle:
+            try:
+                tender = get_tender(db, tender_id, lock=True)
+                if chain_actions.escrow_is_real(db, tender):
+                    chain_actions.request_refund(db, tender)
+                else:
+                    transition(tender, "cancelled")
+                    db.commit()
+            except Exception:
+                db.rollback()
+                logger.exception("Could not queue automatic no-winner refund for %s", tender_id)
+        return Outcome(job_id, tender_id, "no_winner", str(exc))
     except PermanentRelayError as exc:
         finish("failed", str(exc))
         logger.warning("relay job %s failed permanently: %s", job_id, exc)
@@ -378,7 +428,13 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
     tender = get_tender(db, tender_id, lock=True)
     if info.bids:  # Midnight mode: keep the public bid list in step with the final ledger
         midnight_sync.apply_bids(db, tender_id, info.bids)
+    original_plan = [m.amount_lovelace for m in tender.milestones]
+    effective_plan = original_plan
     if tender.status == "reveal":
+        if tender.escrow_version == 2:
+            effective_plan = settlement.settlement_plan(original_plan, bid)
+            for m, amount in zip(tender.milestones, effective_plan):
+                m.amount_lovelace = amount
         tender.winner_payout_key = payout
         tender.winning_bid = bid
         tender.awarded_tx = tx_hash
@@ -394,7 +450,7 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
         event_type="winner_relayed",
         tender_id=tender_id,
         tx_hash=tx_hash,
-        payload={"job_id": job_id, "winning_bid": bid, "winner_payout_key": payout},
+        payload={"job_id": job_id, "winning_bid": bid, "winner_payout_key": payout, "original_plan": original_plan, "effective_plan": effective_plan, "budget_surplus": tender.budget_lovelace - bid},
     )
     db.commit()
     logger.info("tender %s awarded via relay job %s", tender_id, job_id)

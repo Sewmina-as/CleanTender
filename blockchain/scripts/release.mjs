@@ -16,8 +16,8 @@
 // names a different auditor, put that auditor's mnemonic in auditor.json next to this script.
 import { MeshTxBuilder, deserializeAddress, mConStr1 } from "@meshsdk/core";
 import {
-  HEX64, ada, addressForKeyHash, buildDatum, collateralOf, escrowScript, findEscrow, keyHashOf,
-  provider, walletFrom,
+  HEX64, ada, addressForKeyHash, buildDatum, collateralOf, findVersionedEscrow, keyHashOf,
+  provider, walletFrom, waitForConfirmation,
 } from "./escrow-common.mjs";
 
 const PREV_TX = process.argv[2] ?? process.env.PREV_TX;
@@ -29,8 +29,7 @@ if (!HEX64.test(PREV_TX ?? "")) {
 const prov = provider();
 const wallet = walletFrom("wallet.json", prov);
 const myHash = await keyHashOf(wallet);
-const { script, address } = escrowScript();
-const { utxo, lovelace, datum } = await findEscrow(prov, address, PREV_TX);
+const { script, address, version, utxo, lovelace, datum } = await findVersionedEscrow(prov, PREV_TX);
 
 if (!datum.vendor) throw new Error("No winner is set on this escrow yet (the relay has not run).");
 if (datum.buyer !== myHash) throw new Error("wallet.json is not the buyer recorded in this escrow.");
@@ -80,6 +79,9 @@ if (!isLast) {
     .txOutInlineDatumValue(buildDatum({ ...datum, paid: datum.paid + 1 }));
 }
 
+if (isLast && version === 2 && remaining > 0n) {
+  b = b.txOut(await wallet.getChangeAddress(), [{ unit: "lovelace", quantity: remaining.toString() }]);
+}
 b = b.requiredSignerHash(myHash);
 if (auditorWallet) b = b.requiredSignerHash(datum.auditor);
 
@@ -89,12 +91,14 @@ const unsigned = await b
     collateral.output.amount, collateral.output.address,
   )
   .changeAddress(await wallet.getChangeAddress())
-  .selectUtxosFrom(utxos)
+  .selectUtxosFrom(utxos.filter(u => u.input.txHash !== collateral.input.txHash || u.input.outputIndex !== collateral.input.outputIndex))
   .complete();
 
 let signed = await wallet.signTx(unsigned, true);
 if (auditorWallet) signed = await auditorWallet.signTx(signed, true);
 const hash = await wallet.submitTx(signed);
+console.log("Submitted Cardano transaction. Transaction hash:", hash);
+await waitForConfirmation(hash);
 console.log(`Released milestone ${datum.paid + 1} (${ada(payout)} ADA). Transaction hash:`, hash);
 if (!isLast) console.log(`Next milestone: node release.mjs ${hash}`);
 else console.log("That was the last milestone. The escrow is now empty.");

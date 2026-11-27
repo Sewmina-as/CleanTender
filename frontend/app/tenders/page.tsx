@@ -27,7 +27,7 @@ export default async function TendersPage({
         eyebrow="Procurement"
         title="Tenders"
         intro="Sealed-bid tenders, from bidding to milestone payments."
-        actions={<Link className="btn btn-sm" href="/tenders/new">New tender</Link>}
+
       />
 
       {error && (

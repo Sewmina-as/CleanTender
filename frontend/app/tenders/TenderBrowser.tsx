@@ -17,6 +17,8 @@ export default function TenderBrowser({ initial, initialView }: { initial: Tende
   const canOwn = user?.role === "buyer" || user?.role === "admin";
   const [view, setView] = useState<View>(initialView);
   const [mine, setMine] = useState<Tender[] | null>(null);
+  const [query,setQuery]=useState("");
+  const [status,setStatus]=useState("all");
   const [error, setError] = useState("");
 
   useEffect(() => {
@@ -34,10 +36,12 @@ export default function TenderBrowser({ initial, initialView }: { initial: Tende
   }
 
   const showingMine = view === "mine" && canOwn;
-  const list = showingMine ? mine : initial;
+  const source = showingMine ? mine : initial;
+  const list=source?.filter(t=>(status==="all"||t.status===status)&&`${t.title} ${t.description} ${t.category}`.toLowerCase().includes(query.toLowerCase()));
 
   return (
     <>
+      {canOwn && <div className="browser-actions"><Link className="btn btn-sm" href="/tenders/new">+ New tender</Link></div>}
       {canOwn && (
         <div className="tabs" role="tablist" aria-label="Which tenders">
           <button type="button" role="tab" aria-selected={!showingMine} className={!showingMine ? "on" : ""} onClick={() => choose("all")}>
@@ -55,11 +59,12 @@ export default function TenderBrowser({ initial, initialView }: { initial: Tende
         </div>
       )}
 
+      <div className="browser-filters"><input aria-label="Search tenders" placeholder="Search tenders or categories" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Filter by status" value={status} onChange={e=>setStatus(e.target.value)}>{["all","draft","open","reveal","awarded","completed","cancelled"].map(s=><option key={s}>{s}</option>)}</select></div>
       {error && <p role="alert" className="err" style={{ marginTop: 24 }}>{error}</p>}
       {showingMine && mine === null && !error && <p className="muted" style={{ marginTop: 24 }}>Loading your tenders…</p>}
       {list && list.length === 0 && (
         <div className="empty">
-          {showingMine ? (
+          {(query||status!=="all") ? <p>No matching tenders.</p> : showingMine ? (
             <>
               <p>You have not created any tenders yet.</p>
               <Link className="btn btn-sm" href="/tenders/new">Create your first tender</Link>

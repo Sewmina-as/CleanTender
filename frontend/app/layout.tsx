@@ -1,21 +1,20 @@
 import type { Metadata } from "next";
-import { Nunito, Fraunces } from "next/font/google";
 import "./globals.css";
 import { AuthProvider } from "@/lib/authContext";
 import { WalletProvider } from "@/lib/walletContext";
 
-const body = Nunito({ subsets: ["latin"], weight: ["400", "600", "700", "800"] });
-const display = Fraunces({ subsets: ["latin"], variable: "--font-display", axes: ["opsz"] });
-
 export const metadata: Metadata = {
-  title: "CleanTender – Sealed-Bid Procurement & Grant Escrow",
-  description: "Sealed bids on Midnight. Milestone escrow on Cardano. Tenders nobody can leak and funds nobody can divert.",
+  title: { default: "CleanTender | Horosyx", template: "%s | CleanTender" },
+  applicationName: "CleanTender",
+  creator: "Team Horous",
+  authors: [{ name: "Team Horous" }],
+  description: "Confidential bidding on Midnight, milestone escrow on Cardano, and independent procurement oversight.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" suppressHydrationWarning>
-      <body className={`${body.className} ${display.variable}`} suppressHydrationWarning>
+      <body suppressHydrationWarning>
         <AuthProvider>
           <WalletProvider>
             {children}

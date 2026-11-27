@@ -71,16 +71,30 @@ def request(db: Session, tender: Tender) -> OpenState:
     """Buyer clicked "Open bidding automatically". Caller has checked ownership."""
     if not enabled():
         raise AppError(409, "auto_open_disabled", "Automatic opening is not set up (OPEN_TENDER_COMMAND).")
+    if not settings.midnight_mode:
+        raise AppError(409, "midnight_required", "Real automatic opening requires WINNER_SOURCE=midnight.")
     if tender.status != "draft":
         raise ConflictError("illegal_transition", f"The tender is already {tender.status}.")
+    from app.services.settlement import minimum_bid
+    try:
+        minimum_bid([m.amount_lovelace for m in tender.milestones])
+    except ValueError as exc:
+        raise AppError(422, "invalid_plan", str(exc)) from exc
+    from app.models.user import User
+    auditor = db.get(User, settings.auditor_user_id) if settings.auditor_user_id else None
+    if auditor is None or auditor.role != "auditor" or auditor.id == tender.creator_id:
+        raise AppError(409, "auditor_unconfigured", "Configure AUDITOR_USER_ID for an existing independent auditor account before opening a v2 tender.")
     current = state_of(db, tender)
     if current.state in ("queued", "running"):
         return current
-    if tender.bidding_end - datetime.now(UTC) < MIN_LEAD:
+    lead = MIN_LEAD + timedelta(minutes=settings.midnight_cutoff_minutes if settings.midnight_mode else 0)
+    if settings.midnight_mode and tender.reveal_end - tender.bidding_end <= timedelta(minutes=settings.midnight_cutoff_minutes):
+        raise AppError(422, "reveal_too_short", "Reveal period must be longer than the online cutoff.")
+    if tender.bidding_end - datetime.now(UTC) < lead:
         raise AppError(
             422,
             "deadline_too_close",
-            "Bidding closes in under 10 minutes. Deploying and locking take a few minutes: "
+            f"Bidding must remain open for at least {int(lead.total_seconds() / 60)} minutes before deployment. "
             "edit the deadlines first.",
         )
     record_event(db, chain="cardano", event_type=REQUESTED, tender_id=tender.id, tx_hash=None)
@@ -124,8 +138,11 @@ def recover_interrupted(db: Session) -> None:
     for tender in db.scalars(select(Tender).where(Tender.status == "draft")).all():
         if state_of(db, tender).state == "running":
             _fail(db, tender.id, "The worker restarted while opening this tender. Check the run output: "
-                  "if the escrow was locked, finish with  node open-tender.mjs <id> --contract <addr>  "
-                  "or enter the ids by hand.")
+                  "inspect the .cleantender-open journal in the Cardano scripts folder and reconcile the chain before retrying.")
+
+
+def active() -> bool:
+    return bool(_running)
 
 
 def step(db: Session) -> None:
@@ -155,6 +172,10 @@ def step(db: Session) -> None:
         reason = "timed out" if timed_out else f"exited with code {code}"
         _fail(db, tender_id, f"open-tender {reason}.\n{output}")
 
+    # Only one platform wallet operation at a time (single worker).
+    from app.services import chain_actions, midnight_jobs
+    if _running or chain_actions.active() or midnight_jobs.active():
+        return
     # 2. new requests
     for tender in db.scalars(select(Tender).where(Tender.status == "draft")).all():
         if tender.id in _running or state_of(db, tender).state != "queued":
@@ -179,3 +200,4 @@ def step(db: Session) -> None:
         record_event(db, chain="cardano", event_type=STARTED, tender_id=tender.id, tx_hash=None)
         db.commit()
         logger.info("tender %s: automatic opening started", tender.id)
+        break

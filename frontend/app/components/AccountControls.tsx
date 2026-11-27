@@ -10,8 +10,9 @@ import WalletButton from "./WalletButton";
  * Signed in:  account menu + wallet (vendors need it for payouts, buyers for the escrow).
  */
 export default function AccountControls() {
-  const { user } = useAuth();
+  const { user, isLoading } = useAuth();
 
+  if(isLoading) return <span className="muted sm">Checking session…</span>;
   if (!user) {
     return (
       <div className="nav-actions">
@@ -28,7 +29,7 @@ export default function AccountControls() {
   return (
     <div className="nav-actions">
       <UserNav />
-      <WalletButton />
+      {(user.role === "buyer" || user.role === "vendor") && <WalletButton />}
     </div>
   );
 }

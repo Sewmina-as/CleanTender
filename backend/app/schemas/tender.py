@@ -1,7 +1,7 @@
 from datetime import datetime
 from typing import Annotated, Self
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator, computed_field
 
 from app.schemas.common import MAX_LOVELACE, Hex56, Hex64, UtcDatetime
 
@@ -70,6 +70,7 @@ class TenderPatch(BaseModel):
 
 class PublishRequest(BaseModel):
     model_config = ConfigDict(extra="ignore")
+    escrow_version: Annotated[int, Field(ge=1, le=2)] = 1
     escrow_tx: str | None = None
     midnight_contract: str | None = None
 
@@ -82,6 +83,7 @@ class MilestoneOut(BaseModel):
     position: int
     amount_lovelace: int
     status: str
+    auditor_approved_at: datetime | None
     approved_at: datetime | None
     release_tx: str | None
     released_at: datetime | None
@@ -100,6 +102,7 @@ class TenderOut(BaseModel):
     status: str
     buyer_key_hash: str | None
     auditor_key_hash: str | None
+    escrow_version: int
     escrow_tx: str | None
     midnight_contract: str | None
     winner_payout_key: str | None
@@ -112,3 +115,16 @@ class TenderOut(BaseModel):
 
 class TenderDetail(TenderOut):
     milestones: list[MilestoneOut]
+
+    @property
+    def _minimum_bid(self) -> int:
+        from app.services.settlement import minimum_bid
+        try:
+            return minimum_bid([m.amount_lovelace for m in self.milestones])
+        except ValueError:
+            return 1
+
+    @computed_field
+    @property
+    def minimum_bid_lovelace(self) -> int:
+        return self._minimum_bid if self.status == "draft" or self.escrow_version == 2 else 1

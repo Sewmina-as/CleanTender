@@ -47,6 +47,7 @@ class Tender(Base):
     reveal_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
     # draft -> open -> reveal -> awarded -> completed (or cancelled)
     status: Mapped[str] = mapped_column(String(20), default="draft")
+    escrow_version: Mapped[int] = mapped_column(default=1, server_default="1")
     escrow_tx: Mapped[str | None] = mapped_column(String(64), nullable=True)
     midnight_contract: Mapped[str | None] = mapped_column(String(64), nullable=True)
     winner_payout_key: Mapped[str | None] = mapped_column(String(56), nullable=True)

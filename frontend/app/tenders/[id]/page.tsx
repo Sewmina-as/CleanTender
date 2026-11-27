@@ -1,24 +1,32 @@
-import { notFound } from "next/navigation";
-import { API_URL, getTender, listBids, listDocuments, listMilestones } from "@/lib/api";
-import AutoRefresh from "./AutoRefresh";
+"use client";
+import {useEffect,useState} from "react";
+import {useParams} from "next/navigation";
+import {useAuth} from "@/lib/authContext";
+
+import { API_URL, getTender, listBids, listDocuments, listMilestones, downloadDocument, type Tender, type Milestone, type Bid, type TenderDocument } from "@/lib/api";
+
 import BidForm from "./BidForm";
 import MilestonesList from "./MilestonesList";
 import PublishForm from "./PublishForm";
 import RevealForm from "./RevealForm";
 import MidnightBidPanel from "./MidnightBidPanel";
+import CancelPanel from "./CancelPanel";
+import DraftEditor from "./DraftEditor";
 import PageHeader from "../../components/PageHeader";
 import SiteHeader from "../../components/SiteHeader";
 
-type ChainConfig = { winner_source: "database" | "midnight"; placeholders_allowed: boolean; auto_open?: boolean };
+type ChainConfig = {
+  winner_source: "database" | "midnight";
+  placeholders_allowed: boolean;
+  auto_open?: boolean;
+  midnight_web_bidding?: boolean;
+  midnight_cutoff_minutes?: number;
+};
 
 async function getChainConfig(): Promise<ChainConfig> {
-  try {
-    const res = await fetch(`${API_URL}/config/chain`, { cache: "no-store" });
-    if (res.ok) return (await res.json()) as ChainConfig;
-  } catch {
-    /* older backend: fall through */
-  }
-  return { winner_source: "database", placeholders_allowed: true };
+  const res = await fetch(`${API_URL}/config/chain`, {cache:"no-store"});
+  if(!res.ok)throw new Error("Chain configuration unavailable");
+  return res.json();
 }
 
 const STEPS = ["draft", "open", "reveal", "awarded", "completed"] as const;
@@ -36,21 +44,38 @@ const when = (iso: string) => new Date(iso).toLocaleString("en-GB", { dateStyle:
 const short = (h: string) => `${h.slice(0, 10)}…${h.slice(-6)}`;
 const kb = (n: number) => `${Math.max(1, Math.round(n / 1024))} KB`;
 
-export default async function TenderPage({ params }: { params: Promise<{ id: string }> }) {
-  const { id } = await params;
-  const tenderId = Number(id);
-  if (!Number.isInteger(tenderId)) notFound();
-
-  const tender = await getTender(tenderId).catch(() => null);
-  if (!tender) notFound();
-
-  const [milestones, bids, docs, chain] = await Promise.all([
-    listMilestones(tenderId).catch(() => []),
-    listBids(tenderId).catch(() => []),
-    listDocuments(tenderId).catch(() => []),
-    getChainConfig(),
-  ]);
+type Detail = {tender:Tender;milestones:Milestone[];bids:Bid[];docs:TenderDocument[];chain:ChainConfig};
+export default function TenderPage(){
+  const params=useParams<{id:string}>();
+  const tenderId=Number(params.id);
+  const {isLoading,user}=useAuth();
+  const [data,setData]=useState<Detail|null>(null);
+  const [error,setError]=useState("");
+  const [downloadError,setDownloadError]=useState("");
+  useEffect(()=>{
+    if(isLoading)return;
+    let alive=true, running=false;
+    setData(null);setError("");
+    async function refresh(){
+      if(running)return;running=true;
+      try{
+        if(!Number.isSafeInteger(tenderId)||tenderId<=0)throw new Error("Invalid tender ID");
+        const tender=await getTender(tenderId);
+        const [milestones,bids,docs,chain]=await Promise.all([listMilestones(tenderId),listBids(tenderId),listDocuments(tenderId),getChainConfig()]);
+        if(alive){setData({tender,milestones,bids,docs,chain});setError("");}
+      }catch(e){if(alive){setData(null);setError(e instanceof Error?e.message:"Unable to load tender");}}
+      finally{running=false;}
+    }
+    const tick=()=>{void refresh();};tick();const timer=setInterval(tick,10000);window.addEventListener("cleantender:refresh-tender",tick);
+    return ()=>{alive=false;clearInterval(timer);window.removeEventListener("cleantender:refresh-tender",tick);};
+  },[tenderId,isLoading,user?.id]);
+  if(!data || isLoading)return <><SiteHeader/><main className="container page"><PageHeader title="Tender details" intro={error||"Loading tender…"}/>{error&&<button className="btn" onClick={()=>window.dispatchEvent(new Event("cleantender:refresh-tender"))}>Retry</button>}</main></>;
+  if(data.tender.status==="draft"&&!(user?.role==="admin"||user?.id===data.tender.creator_id))return <><SiteHeader/><main className="container page"><p className="err">This draft is private.</p></main></>;
+  const {tender,milestones,bids,docs,chain}=data;
   const onMidnight = chain.winner_source === "midnight";
+  // Midnight mode with website bidding: vendors seal in the browser, the platform records on Midnight.
+  const webMidnight = onMidnight && Boolean(chain.midnight_web_bidding);
+  const cutoff = chain.midnight_cutoff_minutes ?? 10;
 
   const step = STEPS.indexOf(tender.status as (typeof STEPS)[number]);
 
@@ -90,19 +115,27 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
         <p className="muted sm">Bids for this tender live on Midnight. The list below refreshes from the ledger every couple of minutes.</p>
       )}
 
-      {["open", "reveal", "awarded"].includes(tender.status) && <AutoRefresh />}
+
+      {tender.status === "draft" && <DraftEditor tender={tender} milestones={milestones} />}
       {tender.status === "draft" && (
         <PublishForm tenderId={tenderId} creatorId={tender.creator_id} requireChainIds={!chain.placeholders_allowed} autoOpen={Boolean(chain.auto_open)} />
       )}
-      {onMidnight && tender.midnight_contract && (canBid || canReveal) && (
+      {user?.role === "vendor" && onMidnight && !webMidnight && tender.midnight_contract && (canBid || canReveal) && (
         <MidnightBidPanel
           contract={tender.midnight_contract}
           phase={canBid ? "bidding" : "reveal"}
           closesAt={canBid ? tender.bidding_end : tender.reveal_end}
         />
       )}
-      {!onMidnight && canBid && <BidForm tenderId={tenderId} />}
-      {!onMidnight && canReveal && <RevealForm tenderId={tenderId} revealEnd={tender.reveal_end} />}
+      {["open", "reveal"].includes(tender.status) && (
+        <CancelPanel tenderId={tenderId} status={tender.status} creatorId={tender.creator_id} />
+      )}
+      {(!onMidnight || webMidnight) && canBid && (
+        <BidForm tenderId={tenderId} midnight={webMidnight} biddingEnd={tender.bidding_end} cutoffMinutes={cutoff} minimumBid={tender.minimum_bid_lovelace ?? 1} budget={tender.budget_lovelace} />
+      )}
+      {(!onMidnight || webMidnight) && canReveal && (
+        <RevealForm tenderId={tenderId} revealEnd={tender.reveal_end} midnight={webMidnight} cutoffMinutes={cutoff} />
+      )}
       {(canReveal || awaitingWinner) && (
         <p className="muted" role="status" style={{ marginTop: 16 }}>
           Reveal progress: <b>{revealedCount}</b> of <b>{bids.length}</b> sealed bids revealed.
@@ -139,7 +172,8 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
         tenderId={tenderId}
         initialMilestones={milestones}
         tenderStatus={tender.status}
-        budgetLovelace={tender.budget_lovelace}
+        budgetLovelace={tender.winning_bid ?? tender.budget_lovelace}
+        escrowVersion={tender.escrow_version ?? 1}
         creatorId={tender.creator_id}
         demoMode={chain.placeholders_allowed}
       />
@@ -172,14 +206,14 @@ export default async function TenderPage({ params }: { params: Promise<{ id: str
       </section>
 
       <section className="block">
-        <h2>Documents</h2>
+        <h2>Documents</h2>{downloadError&&<p className="err" role="alert">{downloadError}</p>}
         {docs.length === 0 ? (
           <p className="muted">No documents.</p>
         ) : (
           <ul className="list">
             {docs.map((d) => (
               <li key={d.id}>
-                <a className="link" href={`${API_URL}/documents/${d.id}/download`}>{d.filename}</a>
+                <button className="link" onClick={()=>{setDownloadError("");downloadDocument(d.id,d.filename).catch(e=>setDownloadError(e.message));}}>{d.filename}</button>
                 <span className="muted sm">{kb(d.size_bytes)} · SHA-256 <code>{d.sha256.slice(0, 12)}…</code></span>
               </li>
             ))}

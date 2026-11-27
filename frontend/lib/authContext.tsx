@@ -17,10 +17,10 @@ type AuthContextType = {
   user: User | null;
   token: string | null;
   isLoading: boolean;
-  login: (email: string, password?: string) => Promise<User>;
+  login: (email: string, password: string) => Promise<User>;
   register: (data: {
     email: string;
-    password?: string;
+    password: string;
     full_name: string;
     role: UserRole;
     organization?: string;
@@ -40,20 +40,17 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(() => {
     const savedToken = localStorage.getItem("cleantender_token");
-    const savedUser = localStorage.getItem("cleantender_user");
-    if (savedToken && savedUser) {
-      try {
-        setToken(savedToken);
-        setUser(JSON.parse(savedUser));
-      } catch {
-        localStorage.removeItem("cleantender_token");
-        localStorage.removeItem("cleantender_user");
-      }
-    }
-    setIsLoading(false);
+    if (!savedToken) { setIsLoading(false); return; }
+    let active = true;
+    fetch(`${API_URL}/auth/me`, {headers:{Authorization:`Bearer ${savedToken}`},cache:"no-store"})
+      .then(async res => { if (!res.ok) throw new Error("Session unavailable"); return res.json() as Promise<User>; })
+      .then(u => { if(active){setUser(u);setToken(savedToken);localStorage.setItem("cleantender_user",JSON.stringify(u));} })
+      .catch(() => { if(active){localStorage.removeItem("cleantender_token");localStorage.removeItem("cleantender_user");} })
+      .finally(() => {if(active)setIsLoading(false);});
+    return () => {active=false;};
   }, []);
 
-  async function login(email: string, password = "CleanTender2026!"): Promise<User> {
+  async function login(email: string, password: string): Promise<User> {
     const res = await fetch(`${API_URL}/auth/login`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -75,7 +72,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   async function register(regData: {
     email: string;
-    password?: string;
+    password: string;
     full_name: string;
     role: UserRole;
     organization?: string;
@@ -86,7 +83,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         email: regData.email,
-        password: regData.password || "CleanTender2026!",
+        password: regData.password,
         full_name: regData.full_name,
         role: regData.role,
         organization: regData.organization,

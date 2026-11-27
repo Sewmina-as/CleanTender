@@ -77,3 +77,22 @@ def verify_reveal(
         if _eq(legacy_commitment_for(stored_bidder_key, text), stored_commitment):
             return "legacy"
     return None
+
+
+# ---- Midnight mode (contract v2): the browser seals, Midnight checks -----------------------------
+# Byte-for-byte what tender.compact computes with persistentHash (verified against
+# @midnight-ntwrk/compact-runtime):
+#   bidder     = SHA-256(secret)
+#   commitment = SHA-256(le8(tender_id) || secret || le8(amount) || payout)
+
+def _le8(n: int) -> bytes:
+    return int(n).to_bytes(8, "little")
+
+
+def midnight_bidder_key(secret_hex: str) -> str:
+    return hashlib.sha256(bytes.fromhex(secret_hex)).hexdigest()
+
+
+def midnight_commitment(tender_id: int, secret_hex: str, amount_lovelace: int, payout_hex: str) -> str:
+    data = _le8(tender_id) + bytes.fromhex(secret_hex) + _le8(amount_lovelace) + bytes.fromhex(payout_hex)
+    return hashlib.sha256(data).hexdigest()

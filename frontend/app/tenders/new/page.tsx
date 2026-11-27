@@ -20,6 +20,7 @@ export default function NewTenderPage() {
   const [milestones, setMilestones] = useState(["", "", ""]);
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [autoPublish, setAutoPublish] = useState(true);
 
   const total = milestones.reduce((sum, m) => sum + toLovelace(m), 0);
   const budgetLovelace = toLovelace(budget);
@@ -44,6 +45,7 @@ export default function NewTenderPage() {
         budget_lovelace: budgetLovelace,
         bidding_end: new Date(biddingEnd).toISOString(),
         reveal_end: new Date(revealEnd).toISOString(),
+        auto_publish: autoPublish,
         milestones: parts.map((m) => ({ amount_lovelace: toLovelace(m) })),
       });
       router.push("/tenders?view=mine");
@@ -127,6 +129,7 @@ export default function NewTenderPage() {
           </small>
         </fieldset>
 
+        <label><input type="checkbox" checked={autoPublish} onChange={e => setAutoPublish(e.target.checked)} /> Automatically deploy and fund escrow from the platform testnet wallet when created</label>
         {error && <p role="alert" className="err">{error}</p>}
         <button className="btn" type="submit" disabled={saving} style={{ border: 0, cursor: "pointer", justifySelf: "start" }}>
           {saving ? "Creating…" : "Create tender"}

@@ -1,23 +1,52 @@
 "use client";
-import { useEffect, useState } from "react";
+import { refreshTender } from "@/lib/api";
+import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { API_URL } from "@/lib/api";
 import { useAuth } from "@/lib/authContext";
+import { useWallet } from "@/lib/walletContext";
 import {
   adaToLovelace,
-  bidderKeyFor,
-  commitmentFor,
   downloadReceipt,
   loadReceipt,
+  midnightBidderKey,
+  midnightCommitment,
+  paymentKeyHash,
   postJson,
+  type MidnightStatus,
   randomSecret,
   saveReceipt,
   type BidReceipt,
 } from "./bidReceipt";
 
-export default function BidForm({ tenderId }: { tenderId: number }) {
+/**
+ * Sealed bid. Database mode: sealed and later checked by the backend.
+ * Midnight mode (midnight=true, contract v2): sealed here with the payout wallet inside the seal,
+ * then recorded on Midnight by the platform; the price and secret never leave this browser.
+ */
+export default function BidForm({
+  tenderId,
+  midnight = false,
+  biddingEnd,
+  cutoffMinutes = 10,
+  minimumBid = 1,
+  budget = Number.MAX_SAFE_INTEGER,
+}: {
+  tenderId: number;
+  midnight?: boolean;
+  biddingEnd?: string;
+  cutoffMinutes?: number;
+  minimumBid?: number;
+  budget?: number;
+}) {
   const router = useRouter();
   const { user } = useAuth();
+  const { address, isConnected, openModal } = useWallet();
+  const walletKey = paymentKeyHash(address);
+  const [payoutKey, setPayoutKey] = useState("");
+  const [chainStatus, setChainStatus] = useState<MidnightStatus | null>(null);
+  const closesAt = biddingEnd ? new Date(biddingEnd).getTime() - cutoffMinutes * 60_000 : null;
+  const onlineClosed = midnight && closesAt !== null && Date.now() >= closesAt;
   const [bidAda, setBidAda] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
@@ -29,6 +58,25 @@ export default function BidForm({ tenderId }: { tenderId: number }) {
     setReceipt(loadReceipt(tenderId));
   }, [tenderId]);
 
+  // Midnight mode: follow the bid until it is recorded on the ledger.
+  const checkChain = useCallback(async (key: string) => {
+    try {
+      const res = await fetch(`${API_URL}/tenders/${tenderId}/bids/${key}/status`, { cache: "no-store" });
+      if (res.ok) setChainStatus((await res.json()) as MidnightStatus);
+    } catch {
+      /* next tick */
+    }
+  }, [tenderId]);
+  const chainBusy = chainStatus?.bid.state === "pending" || chainStatus?.bid.state === "running";
+  useEffect(() => {
+    if (receipt) checkChain(receipt.bidderKey);
+  }, [midnight, receipt, checkChain]);
+  useEffect(() => {
+    if (!chainBusy || !receipt) return;
+    const t = setInterval(() => checkChain(receipt.bidderKey), 5000);
+    return () => clearInterval(t);
+  }, [chainBusy, receipt, checkChain]);
+
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
@@ -36,19 +84,22 @@ export default function BidForm({ tenderId }: { tenderId: number }) {
     const amountAda = bidAda.trim();
     const lovelace = adaToLovelace(amountAda);
     if (lovelace === null) return setError("Please enter a valid bid amount greater than 0 ADA.");
+    if (lovelace < minimumBid || lovelace > budget) return setError(`Enter a bid between ${minimumBid / 1e6} and ${budget / 1e6} ADA.`);
     if (!window.crypto?.subtle) return setError("This browser cannot seal bids (Web Crypto is unavailable). Use HTTPS or localhost.");
+    const payout = payoutKey.trim().toLowerCase();
+    if (!/^[0-9a-f]{56}$/.test(payout)) {
+      return setError("Enter the Cardano payment key hash you want to be paid to (56 hex), or use your wallet.");
+    }
 
     setSubmitting(true);
     try {
       const secret = randomSecret();
-      const bidderKey = await bidderKeyFor(secret);
-      const commitment = await commitmentFor(secret, lovelace);
-
-      // Only public values are sent. The price and the secret stay in this browser.
-      await postJson(`${API_URL}/tenders/${tenderId}/bids`, { bidder_key: bidderKey, commitment });
+      const bidderKey = await midnightBidderKey(secret);
+      const commitment = await midnightCommitment(tenderId, secret, lovelace, payout);
 
       const r: BidReceipt = {
-        version: 2,
+        version: 3,
+        payoutKey: payout,
         tenderId,
         secret,
         bidderKey,
@@ -57,10 +108,13 @@ export default function BidForm({ tenderId }: { tenderId: number }) {
         amountAda,
         placedAt: new Date().toISOString(),
       };
+      // Save before submitting: a lost response must not destroy the only reveal secret.
       setStored(saveReceipt(r));
       setReceipt(r);
+      await postJson(`${API_URL}/tenders/${tenderId}/bids`, { bidder_key: bidderKey, commitment });
+      await checkChain(r.bidderKey);
       setBidAda("");
-      router.refresh();
+      refreshTender();
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to submit sealed bid.");
     } finally {
@@ -70,6 +124,7 @@ export default function BidForm({ tenderId }: { tenderId: number }) {
 
   return (
     <section className="panel">
+      <p className="muted sm">Valid bid: {minimumBid / 1e6}–{budget / 1e6} ADA. Save your receipt; you must reveal it after bidding closes.</p>
       <div className="panel-head">
         <div>
           <span className="pill">Sealed bid</span>
@@ -86,7 +141,7 @@ export default function BidForm({ tenderId }: { tenderId: number }) {
 
       {user && user.role === "vendor" && (
         <div style={{ background: "rgba(16,185,129,.1)", color: "#065f46", padding: "8px 12px", borderRadius: 8, marginTop: 12, fontSize: ".8rem", fontWeight: 600 }}>
-          🏢 Bidding on behalf of: <b>{user.organization || user.full_name}</b> (Verified Contractor)
+          🏢 Bidding on behalf of: <b>{user.organization || user.full_name}</b> (Vendor account)
         </div>
       )}
 
@@ -104,18 +159,47 @@ export default function BidForm({ tenderId }: { tenderId: number }) {
         </div>
       ) : receipt ? (
         <div className="callout ok" style={{ padding: "16px 18px" }}>
-          <p style={{ fontWeight: 700, color: "#166534", margin: 0 }}>✔ Your sealed bid is recorded.</p>
+          <p style={{ fontWeight: 700, color: "#166534", margin: 0 }}>
+            {error || chainStatus?.exists === false ? "Submission not confirmed. Retry using the same receipt." : midnight && receipt.version === 3
+              ? chainStatus?.bid.state === "done" || (chainStatus?.exists && chainStatus.bid.state === "none")
+                ? "✔ Your sealed bid is recorded on Midnight."
+                : chainStatus?.bid.state === "failed"
+                  ? "✖ Your bid could not be recorded on Midnight."
+                  : "⏳ Your sealed bid is being recorded on Midnight… (about 1–2 minutes)"
+              : chainStatus?.exists ? "✔ Your sealed bid is recorded." : "Checking bid submission…"}
+          </p>
+          {midnight && chainStatus?.bid.state === "failed" && (
+            <pre className="sm" style={{ whiteSpace: "pre-wrap", color: "#7f1d1d", margin: "8px 0" }}>{chainStatus.bid.error}</pre>
+          )}
           <p className="sm" style={{ margin: "8px 0" }}>
             Sealed price: <b>{receipt.amountAda} ADA</b> · Anonymous key <code>{receipt.bidderKey.slice(0, 12)}…</code>
+            {receipt.payoutKey && <> · Paid to <code>{receipt.payoutKey.slice(0, 10)}…</code></>}
           </p>
           <p className="sm" style={{ margin: "8px 0" }}>
             <b>Download your bid receipt now.</b> It holds the secret you need to reveal this bid. Without it
             the bid cannot be revealed and cannot win.
             {!stored && " This browser could not save it, so the download is your only copy."}
           </p>
+          { (error || chainStatus?.exists === false || chainStatus?.bid.state === "failed") && (
+            <button className="btn" type="button" disabled={submitting} onClick={async () => {
+              setSubmitting(true); setError("");
+              try {
+                await postJson(`${API_URL}/tenders/${tenderId}/bids`, { bidder_key: receipt.bidderKey, commitment: receipt.commitment });
+                await checkChain(receipt.bidderKey);
+                refreshTender();
+              } catch (err) { setError(err instanceof Error ? err.message : "Submission failed"); }
+              finally { setSubmitting(false); }
+            }}>Retry same sealed bid</button>
+          )}
+          {receipt && error && <p className="err" role="alert">{error}</p>}
           <button className="btn" type="button" onClick={() => downloadReceipt(receipt)} >
             ⬇ Download bid receipt
           </button>
+        </div>
+      ) : onlineClosed ? (
+        <div className="callout info">
+          Online bidding has closed: it stops {cutoffMinutes} minutes before the deadline so every bid can be
+          recorded on Midnight in time.
         </div>
       ) : (
         <form onSubmit={handleSubmit} className="form" style={{ marginTop: 20 }} noValidate>
@@ -131,7 +215,33 @@ export default function BidForm({ tenderId }: { tenderId: number }) {
             />
           </label>
 
+          {
+            <div className="field">
+              <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
+                <label htmlFor="bid-payout-key">Cardano payment key hash to be paid to (56 hex)</label>
+                {isConnected && walletKey ? (
+                  <button type="button" className="btn-plain" onClick={() => setPayoutKey(walletKey)}>Use my wallet</button>
+                ) : (
+                  <button type="button" className="btn-plain" onClick={openModal}>Connect wallet</button>
+                )}
+              </div>
+              <input
+                id="bid-payout-key"
+                value={payoutKey}
+                onChange={(e) => setPayoutKey(e.target.value)}
+                spellCheck={false}
+                autoComplete="off"
+                placeholder="Sealed into your bid: it cannot be changed later"
+              />
+            </div>
+          }
+
           {error && <p role="alert" className="err">{error}</p>}
+          {midnight && closesAt && (
+            <p className="muted sm" style={{ margin: 0 }}>
+              Online bidding closes {new Date(closesAt).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" })}.
+            </p>
+          )}
 
           <button className="btn" type="submit" disabled={submitting} style={{ justifySelf: "start" }}>
             {submitting ? "Sealing & Submitting…" : "Seal & Submit Bid"}

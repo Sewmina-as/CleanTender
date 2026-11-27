@@ -10,7 +10,7 @@ _EMAIL_REGEX = re.compile(r"^[^@\s]+@[^@\s]+\.[^@\s]+$")
 
 class UserCreate(BaseModel):
     email: str = Field(max_length=255)
-    password: str = Field(min_length=6, max_length=128)
+    password: str = Field(min_length=12, max_length=128)
     full_name: str = Field(min_length=2, max_length=255)
     role: RoleType = "buyer"
     organization: str | None = None

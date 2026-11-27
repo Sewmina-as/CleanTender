@@ -52,6 +52,12 @@ def chain_config() -> dict[str, object]:
         "winner_source": "midnight" if settings.midnight_mode else "database",
         "placeholders_allowed": settings.placeholders_allowed,
         "auto_open": bool(settings.open_tender_command.strip()),
+        "refund": bool(settings.refund_command.strip()),
+        "release": bool(settings.release_command.strip()),
+        "midnight_web_bidding": bool(
+            settings.midnight_mode and settings.midnight_bid_command.strip() and settings.midnight_reveal_command.strip()
+        ),
+        "midnight_cutoff_minutes": settings.midnight_cutoff_minutes,
     }
 
 

@@ -34,7 +34,10 @@ def build_argv(
     """
     if not template.strip():
         raise CommandFailedToStart("command is not configured")
-    parts = shlex.split(template)
+    try:
+        parts = shlex.split(template)
+    except ValueError as exc:
+        raise CommandFailedToStart("Invalid quoting in command template") from exc
     used: set[str] = set()
     argv: list[str] = []
     for part in parts:

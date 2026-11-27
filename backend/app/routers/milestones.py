@@ -3,12 +3,15 @@ from typing import Annotated
 from fastapi import APIRouter, Depends
 from sqlalchemy.orm import Session
 
-from app.core.security import Principal, ensure_can_manage, require_buyer
+from app.core.security import ensure_can_view, get_principal, Principal, ensure_can_manage, require_buyer, require_auditor
 from app.db.session import get_db
 from app.models.milestone import Milestone
 from app.schemas.milestone import ReleasedRequest
 from app.schemas.tender import MilestoneOut
-from app.services import tender_lifecycle as lifecycle
+from app.services import tender_lifecycle as lifecycle, chain_actions
+from app.core.errors import AppError
+from app.core.config import settings
+from datetime import UTC, datetime
 
 router = APIRouter(prefix="/tenders/{tender_id}/milestones", tags=["milestones"])
 DbSession = Annotated[Session, Depends(get_db)]
@@ -16,8 +19,10 @@ Buyer = Annotated[Principal, Depends(require_buyer)]
 
 
 @router.get("", response_model=list[MilestoneOut])
-def list_milestones(tender_id: int, db: DbSession) -> list[Milestone]:
-    return list(lifecycle.get_tender(db, tender_id).milestones)
+def list_milestones(tender_id: int, db: DbSession, who: Annotated[Principal, Depends(get_principal)]) -> list[Milestone]:
+    tender = lifecycle.get_tender(db, tender_id)
+    ensure_can_view(who, tender)
+    return list(tender.milestones)
 
 
 @router.post("/{position}/approve", response_model=MilestoneOut)
@@ -31,4 +36,25 @@ def released(
     tender_id: int, position: int, body: ReleasedRequest, db: DbSession, who: Buyer
 ) -> Milestone:
     ensure_can_manage(who, lifecycle.get_tender(db, tender_id).creator_id)
+    tender = lifecycle.get_tender(db, tender_id)
+    if chain_actions.escrow_is_real(db, tender):
+        raise AppError(409, "chain_verification_required", "Real payments must use Pay on Cardano or verified chain synchronization.")
     return lifecycle.mark_milestone_released(db, tender_id, position, body.release_tx)
+
+
+@router.post("/{position}/audit", response_model=MilestoneOut)
+def audit(tender_id: int, position: int, db: DbSession, who: Annotated[Principal, Depends(require_auditor)]) -> Milestone:
+    if who.role != "auditor" or not settings.auditor_user_id or who.user_id != settings.auditor_user_id:
+        raise AppError(403, "auditor_required", "Only the configured independent auditor can authorize a payment.")
+    tender = lifecycle.get_tender(db, tender_id, lock=True)
+    if tender.creator_id == who.user_id or tender.status != "awarded":
+        raise AppError(409, "invalid_audit", "Only an awarded tender can be audited by a separate auditor.")
+    milestone = lifecycle._get_milestone(tender, position)
+    if milestone.status != "approved":
+        raise AppError(409, "buyer_required", "Buyer must approve the milestone first.")
+    if milestone.auditor_approved_at is None:
+        milestone.auditor_approved_at = datetime.now(UTC)
+        from app.services.chain_events import record_event
+        record_event(db, chain="cardano", event_type="milestone_auditor_authorized", tender_id=tender_id, tx_hash=None, payload={"position": position, "auditor_user_id": who.user_id})
+        db.commit()
+    return milestone

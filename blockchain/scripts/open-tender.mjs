@@ -13,12 +13,15 @@
 // In database mode (WINNER_SOURCE=database) the Midnight step is skipped: bids are sealed in the
 // browser, but the budget is still locked in a REAL escrow, so the winner can be paid on Cardano.
 import { spawnSync } from "node:child_process";
-import { API_URL, HEX64, ada, fetchTender } from "./escrow-common.mjs";
+import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { API_URL, HEX64, ada, fetchTender, waitForConfirmation } from "./escrow-common.mjs";
+import { minimumBid } from "./settlement.mjs";
 import { lockTender } from "./lock.mjs";
 
 const DEFAULT_DEPLOY =
-  'wsl -d Ubuntu -- bash -lc "cd ~/cleantender/midnight-hello && ' +
-  'npx tsx scripts/deploy-tender.ts --params {tender} {budget} {bidding_end} {reveal_end}"';
+  'wsl -d Ubuntu -- bash -lc "cd ~/cleantender/midnight-hello-v3 && ' +
+  'yarn -s vite-node scripts/deploy-tender.ts --params {tender} {budget} {bidding_end} {reveal_end} {minimum}"';
 
 const args = process.argv.slice(2);
 const id = args[0];
@@ -35,7 +38,10 @@ if (!adminKey) throw new Error("Set ADMIN_API_KEY in backend/.env so this script
 const step = (n, text) => console.log(`\n[${n}/3] ${text}`);
 
 // --- what the backend expects
-const chain = await (await fetch(`${API_URL}/config/chain`)).json().catch(() => ({ winner_source: "database" }));
+const configRes = await fetch(`${API_URL}/config/chain`);
+if (!configRes.ok) throw new Error(`Could not read chain configuration: HTTP ${configRes.status}`);
+const chain = await configRes.json();
+if (!["database", "midnight"].includes(chain.winner_source)) throw new Error("Invalid chain configuration");
 const useMidnight = chain.winner_source === "midnight";
 const tender = await fetchTender(id);
 if (tender.status !== "draft") throw new Error(`Tender ${id} is ${tender.status}; only a draft can be opened.`);
@@ -47,6 +53,24 @@ if (biddingEnd - Date.now() / 1000 < 10 * 60) {
 }
 console.log(`Tender ${id}: "${tender.title}", ${ada(tender.budget_lovelace)} ADA, mode: ${useMidnight ? "Midnight" : "database"}`);
 
+// Durable local journal. Keep this directory during upgrades. Do not share or delete it while a lock is unresolved.
+const dir = ".cleantender-open";
+mkdirSync(dir, { recursive: true });
+const path = join(dir, `${id}.json`);
+const terms = JSON.stringify([2, API_URL, useMidnight, tender.budget_lovelace, biddingEnd, revealEnd, tender.buyer_key_hash, tender.auditor_key_hash, tender.milestones.map(m => [m.position, m.amount_lovelace])]);
+let state = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { terms };
+function save(update) {
+  state = { ...state, ...update };
+  writeFileSync(`${path}.tmp`, JSON.stringify(state, null, 2), { mode: 0o600 });
+  renameSync(`${path}.tmp`, path);
+}
+if (state.terms !== terms) throw new Error(`Tender terms changed after opening started. Check ${path} and chain before resetting it.`);
+if (state.lockSubmitting && !state.escrowTx) throw new Error(`Previous lock submission is uncertain. Check Cardano and ${path}; do not retry until reconciled.`);
+if (contract && state.contract && contract !== state.contract) throw new Error("Supplied contract differs from the opening journal.");
+contract = contract ?? state.contract ?? null;
+if (!state.escrowTx) await lockTender(tender, { preflight: true });
+save({ contract });
+
 // --- 1. Midnight contract
 if (!useMidnight) {
   step(1, "Midnight: skipped (database mode, bids are sealed in the browser)");
@@ -54,11 +78,14 @@ if (!useMidnight) {
   step(1, `Midnight: reusing contract ${contract}`);
 } else {
   step(1, "Midnight: deploying the sealed-bid contract (proofs take a few minutes)…");
-  const command = (process.env.MIDNIGHT_DEPLOY_COMMAND || DEFAULT_DEPLOY)
+  const template = process.env.MIDNIGHT_DEPLOY_COMMAND || DEFAULT_DEPLOY;
+  if (!template.includes("{minimum}")) throw new Error("Update MIDNIGHT_DEPLOY_COMMAND to include {minimum} after {reveal_end}.");
+  const command = template
     .replace("{tender}", String(Number(id)))
     .replace("{budget}", String(BigInt(tender.budget_lovelace)))
     .replace("{bidding_end}", String(biddingEnd))
-    .replace("{reveal_end}", String(revealEnd));
+    .replace("{reveal_end}", String(revealEnd))
+    .replace("{minimum}", String(minimumBid(tender.milestones.map(m => BigInt(m.amount_lovelace)))));
   // Only digits are substituted above, so running through the shell cannot inject anything.
   const run = spawnSync(command, {
     shell: true,
@@ -72,16 +99,20 @@ if (!useMidnight) {
   if (run.status !== 0 || !HEX64.test(contract ?? "")) {
     throw new Error(`Midnight deploy failed (exit ${run.status ?? run.signal}). Nothing was locked on Cardano.`);
   }
+  save({ contract });
   console.log(`      contract: ${contract}`);
 }
 
 // --- 2. Cardano escrow
 step(2, `Cardano: locking ${ada(tender.budget_lovelace)} ADA in the escrow…`);
-let escrowTx;
+let escrowTx = state.escrowTx;
 try {
-  const r = await lockTender(tender);
-  escrowTx = r.txHash;
-  console.log(`      milestones: ${r.milestones.map(ada).join(" + ")} ADA`);
+  if (!escrowTx) {
+    const r = await lockTender(tender, { beforeSubmit: () => save({ lockSubmitting: true }) });
+    escrowTx = r.txHash;
+    save({ escrowTx, lockSubmitting: false });
+    console.log(`      milestones: ${r.milestones.map(ada).join(" + ")} ADA`);
+  }
   console.log(`      escrow tx: ${escrowTx}`);
 } catch (err) {
   if (contract) {
@@ -90,20 +121,23 @@ try {
   throw err;
 }
 
+await waitForConfirmation(escrowTx);
+
 // --- 3. Publish
 step(3, "Website: opening bidding…");
 const res = await fetch(`${API_URL}/tenders/${id}/publish`, {
   method: "POST",
   headers: { "Content-Type": "application/json", "X-API-Key": adminKey },
-  body: JSON.stringify({ escrow_tx: escrowTx, midnight_contract: contract }),
+  body: JSON.stringify({ escrow_tx: escrowTx, midnight_contract: contract, escrow_version: 2 }),
 });
 if (!res.ok) {
   const body = await res.json().catch(() => ({}));
   console.error(`\nPublishing failed: ${body?.error?.message ?? res.status}`);
-  console.error("The escrow IS locked. Paste these into the tender page's Open bidding form instead:");
+  console.error("The escrow submission is recorded. Retry automatic opening to reuse it, or ask an administrator to verify and recover these IDs:");
   if (contract) console.error(`  Midnight contract: ${contract}`);
   console.error(`  Escrow transaction: ${escrowTx}`);
   process.exit(1);
 }
+save({ published: true });
 console.log(`\nDone. Tender ${id} is open for bidding: ${API_URL.replace(":8000", ":3000")}/tenders/${id}`);
-console.log("The escrow transaction needs about a minute to confirm on Cardano.");
+console.log("The escrow transaction has been indexed on Cardano.");
