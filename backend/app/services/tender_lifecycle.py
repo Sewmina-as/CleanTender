@@ -122,8 +122,9 @@ def create_tender(db: Session, data: TenderCreate, creator_id: int | None = None
 
     if data.auto_publish and not settings.placeholders_allowed:
         from app.services import auto_open
-        if auto_open.enabled():
-            auto_open.request(db, tender)
+        if not auto_open.enabled():
+            raise ConflictError("auto_open_disabled", "Automatic opening is not configured. Save as a draft or ask the operator to configure the chain.")
+        auto_open.request(db, tender)
     db.commit()
     db.refresh(tender)
     return tender
@@ -170,6 +171,10 @@ def publish(
     amounts = [m.amount_lovelace for m in tender.milestones]
     if not amounts or sum(amounts) != tender.budget_lovelace:
         raise _bad("milestone amounts must add up to the tender budget before publishing")
+    if escrow_version == 2:
+        from app.services import auditor_assignment
+        # An external/manual publication must not silently choose a new auditor for an existing lock.
+        auditor_assignment.assign(db, tender, legacy=tender.assigned_auditor_id is None)
     tender.escrow_version = escrow_version
     _open(db, tender, escrow_tx, midnight_contract)
     db.commit()

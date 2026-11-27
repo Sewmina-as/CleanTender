@@ -97,11 +97,16 @@ export async function postJson<T>(url: string, body: unknown): Promise<T> {
   } catch {
     /* storage blocked */
   }
-  const res = await fetch(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
-    body: JSON.stringify(body),
-  });
+  let res: Response;
+  try {
+    res = await fetch(url, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", ...(token ? { Authorization: `Bearer ${token}` } : {}) },
+      body: JSON.stringify(body), signal: AbortSignal.timeout(30000),
+    });
+  } catch {
+    throw new Error("Request outcome unknown. Refresh the tender and check its status before retrying. Keep your bid receipt.");
+  }
   const data = await res.json().catch(() => null);
   if (!res.ok) {
     const message = data?.error?.message ?? `Request failed (${res.status})`;

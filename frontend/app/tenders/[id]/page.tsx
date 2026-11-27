@@ -3,7 +3,7 @@ import {useEffect,useState} from "react";
 import {useParams} from "next/navigation";
 import {useAuth} from "@/lib/authContext";
 
-import { API_URL, getTender, listBids, listDocuments, listMilestones, downloadDocument, type Tender, type Milestone, type Bid, type TenderDocument } from "@/lib/api";
+import { API_URL, getTender, listBids, listDocuments, listMilestones, downloadDocument, type Tender, type Milestone, type Bid, type TenderDocument, request } from "@/lib/api";
 
 import BidForm from "./BidForm";
 import MilestonesList from "./MilestonesList";
@@ -44,7 +44,8 @@ const when = (iso: string) => new Date(iso).toLocaleString("en-GB", { dateStyle:
 const short = (h: string) => `${h.slice(0, 10)}…${h.slice(-6)}`;
 const kb = (n: number) => `${Math.max(1, Math.round(n / 1024))} KB`;
 
-type Detail = {tender:Tender;milestones:Milestone[];bids:Bid[];docs:TenderDocument[];chain:ChainConfig};
+type RecordedEvent = { id: number; event_type: string; chain: string; tx_hash: string | null; observed_at: string };
+type Detail = {tender:Tender;milestones:Milestone[];bids:Bid[];docs:TenderDocument[];chain:ChainConfig;events:RecordedEvent[]};
 export default function TenderPage(){
   const params=useParams<{id:string}>();
   const tenderId=Number(params.id);
@@ -61,8 +62,8 @@ export default function TenderPage(){
       try{
         if(!Number.isSafeInteger(tenderId)||tenderId<=0)throw new Error("Invalid tender ID");
         const tender=await getTender(tenderId);
-        const [milestones,bids,docs,chain]=await Promise.all([listMilestones(tenderId),listBids(tenderId),listDocuments(tenderId),getChainConfig()]);
-        if(alive){setData({tender,milestones,bids,docs,chain});setError("");}
+        const [milestones,bids,docs,chain,events]=await Promise.all([listMilestones(tenderId),listBids(tenderId),listDocuments(tenderId),getChainConfig(),request<RecordedEvent[]>(`/tenders/${tenderId}/events`)]);
+        if(alive){setData({tender,milestones,bids,docs,chain,events});setError("");}
       }catch(e){if(alive){setData(null);setError(e instanceof Error?e.message:"Unable to load tender");}}
       finally{running=false;}
     }
@@ -71,7 +72,7 @@ export default function TenderPage(){
   },[tenderId,isLoading,user?.id]);
   if(!data || isLoading)return <><SiteHeader/><main className="container page"><PageHeader title="Tender details" intro={error||"Loading tender…"}/>{error&&<button className="btn" onClick={()=>window.dispatchEvent(new Event("cleantender:refresh-tender"))}>Retry</button>}</main></>;
   if(data.tender.status==="draft"&&!(user?.role==="admin"||user?.id===data.tender.creator_id))return <><SiteHeader/><main className="container page"><p className="err">This draft is private.</p></main></>;
-  const {tender,milestones,bids,docs,chain}=data;
+  const {tender,milestones,bids,docs,chain,events}=data;
   const onMidnight = chain.winner_source === "midnight";
   // Midnight mode with website bidding: vendors seal in the browser, the platform records on Midnight.
   const webMidnight = onMidnight && Boolean(chain.midnight_web_bidding);
@@ -86,7 +87,10 @@ export default function TenderPage(){
   const canBid = tender.status === "open" && !biddingClosed;
   const canReveal = ["open", "reveal"].includes(tender.status) && biddingClosed && !revealClosed;
   const awaitingWinner = tender.status === "reveal" && revealClosed;
-  const revealedCount = bids.filter((b) => b.revealed_amount != null).length;
+  // The API also enforces this boundary; never show stored prices during bidding.
+  const publicBids = bids.map(b => ({...b, revealed_amount: biddingClosed ? b.revealed_amount : null}));
+  const revealedCount = publicBids.filter((b) => b.revealed_amount != null).length;
+  const isVendor = user?.role === "vendor";
 
   return (
     <>
@@ -130,11 +134,11 @@ export default function TenderPage(){
       {["open", "reveal"].includes(tender.status) && (
         <CancelPanel tenderId={tenderId} status={tender.status} creatorId={tender.creator_id} />
       )}
-      {(!onMidnight || webMidnight) && canBid && (
-        <BidForm tenderId={tenderId} midnight={webMidnight} biddingEnd={tender.bidding_end} cutoffMinutes={cutoff} minimumBid={tender.minimum_bid_lovelace ?? 1} budget={tender.budget_lovelace} />
+      {isVendor && (!onMidnight || webMidnight) && canBid && (
+        <BidForm key={`${user?.id}:${tenderId}`} tenderId={tenderId} midnight={webMidnight} biddingEnd={tender.bidding_end} cutoffMinutes={cutoff} minimumBid={tender.minimum_bid_lovelace ?? 1} budget={tender.budget_lovelace} />
       )}
-      {(!onMidnight || webMidnight) && canReveal && (
-        <RevealForm tenderId={tenderId} revealEnd={tender.reveal_end} midnight={webMidnight} cutoffMinutes={cutoff} />
+      {isVendor && (!onMidnight || webMidnight) && canReveal && (
+        <RevealForm key={`${user?.id}:${tenderId}`} tenderId={tenderId} revealEnd={tender.reveal_end} midnight={webMidnight} cutoffMinutes={cutoff} />
       )}
       {(canReveal || awaitingWinner) && (
         <p className="muted" role="status" style={{ marginTop: 16 }}>
@@ -142,7 +146,7 @@ export default function TenderPage(){
           {awaitingWinner &&
             (revealedCount > 0
               ? " The reveal period has ended. Selecting the lowest valid bid and recording it on Cardano…"
-              : " The reveal period has ended with no revealed bids, so there is no winner.")}
+              : " The local index currently contains no revealed bids. Waiting for final Midnight verification.")}
         </p>
       )}
       <div className="facts">
@@ -168,6 +172,7 @@ export default function TenderPage(){
         </section>
       )}
 
+      {tender.assigned_auditor_id != null && <p className="muted sm">Independent auditor assigned: account #{tender.assigned_auditor_id}</p>}
       <MilestonesList
         tenderId={tenderId}
         initialMilestones={milestones}
@@ -179,13 +184,21 @@ export default function TenderPage(){
       />
 
       <section className="block">
+        <h2>Transaction timeline</h2>
+        <p className="muted sm">Recorded activity is refreshed automatically. Cardano transaction links allow independent testnet verification.</p>
+        {events.length === 0 ? <p className="muted">No recorded events yet.</p> : <ol className="ct-timeline">{events.map(event => <li key={event.id}>
+          <div><b>{event.event_type.replaceAll("_", " ")}</b><small>{event.chain} · {when(event.observed_at)}</small></div>
+          {event.tx_hash && event.chain === "cardano" && <a className="link" href={`https://preprod.cardanoscan.io/transaction/${event.tx_hash}`} target="_blank" rel="noreferrer">{short(event.tx_hash)} ↗</a>}
+        </li>)}</ol>}
+      </section>
+      <section className="block">
         <h2>Bids</h2>
         <p className="muted sm">Prices stay hidden until the reveal. Each bidder appears only as an anonymous key.</p>
         {bids.length === 0 ? (
           <p className="muted">No bids yet.</p>
         ) : (
           <ul className="list">
-            {bids.map((b) => (
+            {publicBids.map((b) => (
               <li key={b.bidder_key} style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>
                 <div style={{ display: "flex", alignItems: "center", gap: 10 }}>
                   <span style={{ fontSize: "1.1rem" }}>{b.revealed_amount != null ? "🔓" : "🔒"}</span>

@@ -29,10 +29,10 @@ type WalletContextType = {
 
 const DEMO_WALLET = {
   key: "demo",
-  name: "Preprod Testnet Demo",
-  address: "addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3jcu5d8ps7zex2k2xt3uqxgjqnnj83ws8lhrn648jjxtwq2ytjqp",
-  network: "Cardano Preprod",
-  balanceAda: "8,420.00",
+  name: "Display-only demo",
+  address: null,
+  network: "Display only",
+  balanceAda: "Demo only",
 };
 
 const KNOWN_WALLETS = [
@@ -105,6 +105,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
     setError(null);
 
     if (key === "demo") {
+      if (process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGINS !== "true") { setIsConnecting(false); localStorage.removeItem("cleantender_wallet"); return; }
       setIsConnected(true);
       setWalletKey("demo");
       setWalletName(DEMO_WALLET.name);
@@ -121,7 +122,7 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       const cardano = (window as unknown as { cardano?: Record<string, { enable: () => Promise<unknown> }> }).cardano;
       const walletObj = cardano?.[key];
       if (!walletObj) {
-        throw new Error(`${key.toUpperCase()} extension is not installed. Please install it or use the Demo Wallet.`);
+        throw new Error(`${key.toUpperCase()} extension is not installed. Please install a supported Cardano wallet.`);
       }
 
       const api = (await walletObj.enable()) as {
@@ -140,10 +141,11 @@ export function WalletProvider({ children }: { children: React.ReactNode }) {
       }
 
       const formatted = formatCardanoAddress(rawAddress);
-      let net = "Cardano Preprod";
+      let net = "Cardano testnet (network not verified)";
       if (api.getNetworkId) {
         const netId = await api.getNetworkId();
-        net = netId === 1 ? "Cardano Mainnet" : "Cardano Preprod";
+        if (netId !== 0) throw new Error("Switch your wallet to Cardano testnet. Mainnet is not supported.");
+        net = "Cardano testnet (select Preprod in wallet)";
       }
 
       setIsConnected(true);

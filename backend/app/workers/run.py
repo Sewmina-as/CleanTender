@@ -11,8 +11,8 @@ Every few seconds it:
 All the real work lives in app.services (tender_lifecycle and relayer), so the API and the
 worker follow exactly the same rules.
 
-A failed job is never retried by itself. Fix the cause, check the chain, then either delete the
-failed row in relay_jobs or call POST /admin/tenders/{id}/relay to queue a fresh job.
+Uncertain transactions require reconciliation. Never delete a failed job or journal to bypass
+recovery safeguards. Safe transient retries are handled by the relayer.
 """
 
 import logging
@@ -28,6 +28,7 @@ from app.models.midnight_job import MidnightJob
 from app.models.tender import Tender
 from app.services import auto_open, cardano, chain_actions, midnight_jobs, chain_sync, midnight, midnight_sync, relayer
 from app.services import tender_lifecycle as lifecycle
+from app.services import readiness
 
 log = logging.getLogger("worker")
 
@@ -164,15 +165,18 @@ STEPS = (
 )
 
 
-def run_once() -> None:
+def run_once() -> int:
     """One pass of every step. Each step has its own session, so one failure cannot block the rest."""
+    failed = 0
     for step in STEPS:
         with SessionLocal() as db:
             try:
                 step(db)
             except Exception:
                 db.rollback()
+                failed += 1
                 log.exception("worker step %s failed", step.__name__)
+    return failed
 
 
 def main() -> None:
@@ -185,7 +189,14 @@ def main() -> None:
     with engine.connect() as guard:
         if engine.dialect.name == "postgresql" and not guard.execute(text("SELECT pg_try_advisory_lock(634780112)")).scalar():
             raise SystemExit("Another CleanTender worker is running.")
-        _run_forever()
+        try:
+            missing = readiness.missing_schema(guard)
+            if missing:
+                raise SystemExit("Database schema outdated. Run python apply_migrations.py. Missing: " + ", ".join(missing))
+            _run_forever()
+        finally:
+            if engine.dialect.name == "postgresql":
+                guard.execute(text("SELECT pg_advisory_unlock(634780112)"))
 
 def _run_forever() -> None:
     with SessionLocal() as db:
@@ -195,10 +206,14 @@ def _run_forever() -> None:
         midnight_jobs.recover_interrupted(db)
     try:
         while True:
-            run_once()
+            readiness.heartbeat("running")
+            failed = run_once()
+            readiness.heartbeat("idle", failed)
             time.sleep(settings.worker_interval_seconds)
     except KeyboardInterrupt:
         log.info("worker stopped")
+    finally:
+        readiness.heartbeat("stopped")
 
 
 if __name__ == "__main__":

@@ -70,7 +70,7 @@ export default function MilestonesList({
   const percentReleased = budgetLovelace > 0 ? Math.round((releasedLovelace / budgetLovelace) * 100) : 0;
   const isAwarded = tenderStatus === "awarded";
   // Only the tender's buyer (or an admin) sees approve / release; everyone else gets a read-only view.
-  const canManage = isAwarded && canManageTender(user, creatorId);
+  const canManage = isAwarded && canManageTender(user, creatorId) && (escrowVersion !== 2 || user?.role === "buyer");
   const isCompleted = tenderStatus === "completed" || (milestones.length > 0 && milestones.every((m) => m.status === "released"));
 
   async function handleApprove(position: number) {
@@ -198,7 +198,7 @@ export default function MilestonesList({
                   )}
 
                   {escrowVersion === 2 && m.status === "approved" && !m.auditor_approved_at && (
-                    isAwarded && user?.role === "auditor" ? <button type="button" className="btn btn-sm" onClick={async () => { try { await auditMilestone(tenderId, m.position); setMilestones(await listMilestones(tenderId)); refreshTender(); } catch (err) { setError(err instanceof Error ? err.message : "Audit failed"); } }}>Authorize payment</button> : <span className="muted sm">Waiting for auditor</span>
+                    isAwarded && user?.role === "auditor" && actions?.can_audit ? <button type="button" className="btn btn-sm" onClick={async () => { try { await auditMilestone(tenderId, m.position); setMilestones(await listMilestones(tenderId)); refreshTender(); } catch (err) { setError(err instanceof Error ? err.message : "Audit failed"); } }}>Authorize payment</button> : <span className="muted sm">Waiting for auditor</span>
                   )}
                   {canManage && m.status === "approved" && payOnChain && (escrowVersion === 1 || !!m.auditor_approved_at) && (
                     release && (release.state === "queued" || release.state === "running") && release.position === m.position ? (

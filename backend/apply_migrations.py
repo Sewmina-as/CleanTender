@@ -23,4 +23,11 @@ with engine.begin() as conn:
             conn.execute(text(statement))
     conn.execute(text("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS escrow_version INTEGER NOT NULL DEFAULT 1"))
     conn.execute(text("ALTER TABLE milestones ADD COLUMN IF NOT EXISTS auditor_approved_at TIMESTAMPTZ"))
-print("Database is up to date.")
+    conn.execute(text("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS assigned_auditor_id INTEGER"))
+    conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tenders_assigned_auditor_id ON tenders (assigned_auditor_id)"))
+from app.services.readiness import missing_schema
+with engine.connect() as conn:
+    missing = missing_schema(conn)
+if missing:
+    raise SystemExit("Migration incomplete. Missing columns/tables: " + ", ".join(missing) + ". Back up and inspect the original migration history.")
+print("Database schema matches application models.")

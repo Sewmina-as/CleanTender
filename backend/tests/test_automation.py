@@ -34,7 +34,7 @@ def test_bad_settlement_rejected(plan,bid):
 
 
 def tender():
-    return NS(id=1,creator_id=2,status="awarded",escrow_version=2,winning_bid=7_000_000,budget_lovelace=10_000_000,
+    return NS(id=1,creator_id=2,assigned_auditor_id=3,status="awarded",escrow_version=2,winning_bid=7_000_000,budget_lovelace=10_000_000,
               awarded_tx="ab"*32,milestones=[NS(position=0,amount_lovelace=1_400_000,status="approved",auditor_approved_at=None),
               NS(position=1,amount_lovelace=2_100_000,status="pending"),NS(position=2,amount_lovelace=3_500_000,status="pending")])
 
@@ -53,7 +53,8 @@ def test_authorized_payment_is_queued():
 
 def test_wrong_auditor_rejected(monkeypatch):
     monkeypatch.setattr(run.settings,"auditor_user_id",3)
-    with pytest.raises(AppError): audit(1,0,MagicMock(),Principal(role="auditor",user_id=4))
+    with patch("app.routers.milestones.lifecycle.get_tender",return_value=tender()):
+        with pytest.raises(AppError): audit(1,0,MagicMock(),Principal(role="auditor",user_id=4))
 
 
 def test_assigned_auditor_records_approval(monkeypatch):

@@ -9,16 +9,19 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
-from app.core.security import ensure_can_view, get_principal, Principal, require_vendor
+from app.core.security import ensure_can_view, get_principal, Principal, require_roles
 from app.db.session import get_db
 from app.models.bid_index import BidIndex
 from app.schemas.chain import BidCreate, BidOut, BidRevealRequest
+from app.schemas.common import to_utc
 from app.models.midnight_job import MidnightJob
 from app.services import bid_commitments, midnight_jobs, settlement
 from app.services import tender_lifecycle as lifecycle
 from app.services.chain_events import record_event
 
 router = APIRouter(tags=["bids"])
+# Procurement operators must not submit or reveal on behalf of vendors.
+Vendor = Annotated[Principal, Depends(require_roles("vendor"))]
 
 _HEX = re.compile(r"^[0-9a-fA-F]+$")
 _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
@@ -26,6 +29,21 @@ _HEX64 = re.compile(r"^[0-9a-fA-F]{64}$")
 
 def _now() -> datetime:
     return datetime.now(UTC)
+
+
+def _public_bid(bid: BidIndex, tender, now: datetime) -> BidOut:
+    """Never disclose a price before bidding ends or without a valid reveal observation.
+
+    Work on a response copy: do not change on-chain/index records while reading.
+    """
+    item = BidOut.model_validate(bid)
+    if (now < to_utc(tender.bidding_end) or item.revealed_at is None
+            or to_utc(item.revealed_at) < to_utc(tender.bidding_end)
+            or item.revealed_amount is None or item.revealed_amount <= 0):
+        item.revealed_amount = None
+        item.revealed_at = None
+        item.payout_key = None
+    return item
 
 
 def _on_midnight() -> bool:
@@ -50,8 +68,9 @@ def list_bids(
     who: Annotated[Principal, Depends(get_principal)],
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
-) -> list[BidIndex]:
-    ensure_can_view(who, lifecycle.get_tender(db, tender_id))
+) -> list[BidOut]:
+    tender = lifecycle.get_tender(db, tender_id)
+    ensure_can_view(who, tender)
     stmt = (
         select(BidIndex)
         .where(BidIndex.tender_id == tender_id)
@@ -59,7 +78,7 @@ def list_bids(
         .limit(limit)
         .offset(offset)
     )
-    return list(db.scalars(stmt).all())
+    return [_public_bid(bid, tender, _now()) for bid in db.scalars(stmt).all()]
 
 
 @router.post(
@@ -71,8 +90,8 @@ def submit_bid(
     tender_id: int,
     bid_in: BidCreate,
     db: Annotated[Session, Depends(get_db)],
-    _vendor: Annotated[Principal, Depends(require_vendor)],
-) -> BidIndex:
+    _vendor: Vendor,
+) -> BidOut:
     _require_database_mode("place your bid")
     tender = lifecycle.get_tender(db, tender_id, lock=True)
     now = _now()
@@ -127,7 +146,7 @@ def submit_bid(
         if _on_midnight() and midnight_jobs.job_state(db, tender_id, bidder_key, "bid")["state"] == "failed":
             db.add(MidnightJob(tender_id=tender_id, bidder_key=bidder_key, kind="bid", payload={"commitment": commitment}))
             db.commit()
-        return existing
+        return _public_bid(existing, tender, now)
 
     bid = BidIndex(
         tender_id=tender_id,
@@ -149,7 +168,7 @@ def submit_bid(
             "This bidder key has already submitted a sealed bid for this tender.",
         ) from None
 
-    return bid
+    return _public_bid(bid, tender, now)
 
 
 @router.post("/tenders/{tender_id}/bids/reveal", response_model=BidOut)
@@ -157,6 +176,7 @@ def reveal_bid(
     tender_id: int,
     body: BidRevealRequest,
     db: Annotated[Session, Depends(get_db)],
+    _vendor: Vendor,
 ) -> BidIndex:
     """Open a sealed bid. The commitment is recomputed from the secret and must match exactly."""
     _require_database_mode("reveal your bid")
@@ -291,14 +311,15 @@ def _reveal_on_midnight(db: Session, tender, secret: str, body: BidRevealRequest
 @router.get("/tenders/{tender_id}/bids/{bidder_key}/status")
 def bid_status(tender_id: int, bidder_key: str, db: Annotated[Session, Depends(get_db)], who: Annotated[Principal, Depends(get_principal)]) -> dict[str, object]:
     """Where a website bid is on Midnight: recorded? revealed? (no secrets in the answer)."""
-    ensure_can_view(who, lifecycle.get_tender(db, tender_id))
+    tender = lifecycle.get_tender(db, tender_id)
+    ensure_can_view(who, tender)
     key = bidder_key.strip().lower()
     if not _HEX64.match(key):
         raise AppError(400, "invalid_key", "Bidder key must be 64 hex characters.")
     bid = db.scalars(select(BidIndex).where(BidIndex.tender_id == tender_id, BidIndex.bidder_key == key)).first()
     return {
         "exists": bid is not None,
-        "revealed": bool(bid and bid.revealed_at),
+        "revealed": bool(bid and _public_bid(bid, tender, _now()).revealed_at),
         "bid": midnight_jobs.job_state(db, tender_id, key, "bid"),
         "reveal": midnight_jobs.job_state(db, tender_id, key, "reveal"),
     }

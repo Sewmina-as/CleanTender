@@ -57,6 +57,7 @@ class Tender(Base):
     )
     buyer_key_hash: Mapped[str | None] = mapped_column(String(56), nullable=True)
     creator_id: Mapped[int | None] = mapped_column(nullable=True)
+    assigned_auditor_id: Mapped[int | None] = mapped_column(nullable=True, index=True)
     auditor_key_hash: Mapped[str | None] = mapped_column(String(56), nullable=True)
     awarded_tx: Mapped[str | None] = mapped_column(String(64), nullable=True)
     updated_at: Mapped[datetime] = mapped_column(

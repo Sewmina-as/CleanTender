@@ -13,8 +13,8 @@ class UserCreate(BaseModel):
     password: str = Field(min_length=12, max_length=128)
     full_name: str = Field(min_length=2, max_length=255)
     role: RoleType = "buyer"
-    organization: str | None = None
-    wallet_address: str | None = None
+    organization: str | None = Field(default=None, max_length=255)
+    wallet_address: str | None = Field(default=None, max_length=128)
 
     @field_validator("email")
     @classmethod
@@ -26,8 +26,8 @@ class UserCreate(BaseModel):
 
 
 class UserLogin(BaseModel):
-    email: str
-    password: str
+    email: str = Field(max_length=255)
+    password: str = Field(max_length=128)
 
 
 class UserOut(BaseModel):

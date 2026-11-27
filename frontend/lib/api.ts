@@ -18,6 +18,7 @@ export type Tender = {
   minimum_bid_lovelace?: number;
   escrow_version?: number;
   creator_id?: number | null;
+  assigned_auditor_id?: number | null;
 };
 
 export type Milestone = {
@@ -59,11 +60,19 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
     ...(token ? { Authorization: `Bearer ${token}` } : {}),
     ...((init?.headers as Record<string, string>) ?? {}),
   };
-  const res = await fetch(`${API_URL}${path}`, {
-    ...init,
-    headers,
-    cache: "no-store",
-  });
+  // A network outage must not look like an empty marketplace or hang indefinitely.
+  let res: Response;
+  try {
+    res = await fetch(`${API_URL}${path}`, {
+      ...init, headers, cache: "no-store", signal: init?.signal ?? AbortSignal.timeout(30000),
+    });
+  } catch (error) {
+    if (init?.signal?.aborted) throw error;
+    const readOnly = !init?.method || init.method.toUpperCase() === "GET";
+    throw new Error(readOnly
+      ? "Cannot reach CleanTender API. Check the backend and retry."
+      : "Request outcome unknown. Refresh the record before retrying; it may already have been accepted.");
+  }
   if (!res.ok) {
     let message = res.statusText;
     try {

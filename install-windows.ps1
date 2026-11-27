@@ -18,10 +18,10 @@ if (-not (Test-Path "$Root\backend\.env")) {
     $jwt = & $Python -c "import secrets; print(secrets.token_hex(48))"
     $envText = $envText.Replace('change-me-to-a-long-random-string', $admin).Replace('change-me-to-another-long-random-string', $jwt)
     [System.IO.File]::WriteAllText("$Root\backend\.env", $envText, [System.Text.UTF8Encoding]::new($false))
-    Write-Host 'Created backend/.env. Configure DATABASE_URL, BLOCKFROST_PROJECT_ID, AUDITOR_USER_ID and local wallet files before starting.' -ForegroundColor Yellow
+    Write-Host 'Created backend/.env. Configure DATABASE_URL and BLOCKFROST_PROJECT_ID before starting. New tenders auto-assign an auditor.' -ForegroundColor Yellow
 }
 Push-Location "$Root\blockchain"
-try { Run-Checked { npm.cmd ci }; Run-Checked { node --test scripts/settlement.test.mjs } } finally { Pop-Location }
+try { Run-Checked { npm.cmd ci }; Run-Checked { npm.cmd test } } finally { Pop-Location }
 Push-Location "$Root\frontend"
 try { Run-Checked { npm.cmd ci }; if (-not $SkipFrontendBuild) { Run-Checked { npm.cmd run build } } } finally { Pop-Location }
 Push-Location "$Root\blockchain\escrow-v2"

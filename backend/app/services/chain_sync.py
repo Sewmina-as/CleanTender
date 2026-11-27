@@ -61,6 +61,12 @@ def sync_tender(db: Session, tender: Tender) -> list[int]:
         ).all()
     )
     changed = apply_state(tender, milestones, state)
+    # Recovered chain-confirmed payments must also appear in the public timeline.
+    from app.services.chain_events import record_event
+    for m in milestones:
+        if m.position in changed:
+            record_event(db, chain="cardano", event_type="milestone_released", tender_id=tender.id,
+                         tx_hash=m.release_tx, payload={"position": m.position, "amount_lovelace": m.amount_lovelace})
     db.commit()
     return changed
 

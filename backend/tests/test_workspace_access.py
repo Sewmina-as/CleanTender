@@ -68,3 +68,19 @@ def test_audit_queue_separate_from_admin(api):
 
 def test_admin_cannot_authorize_payment(api):
     assert api.post('/tenders/1/milestones/0/audit',headers=auth(4,'admin')).status_code==403
+
+
+def test_auditor_queue_is_filtered_to_assigned_tender(api):
+    from app.models.milestone import Milestone
+    with next(app.dependency_overrides[get_db]()) as db:
+        tender = db.get(Tender, 2)
+        tender.status = 'awarded'
+        tender.escrow_version = 2
+        tender.assigned_auditor_id = 3
+        db.add(User(id=6,email='6@example.test',full_name='Other auditor',role='auditor',password_hash='unused'))
+        db.add(Milestone(tender_id=2,position=0,amount_lovelace=5000000,status='approved'))
+        db.commit()
+    assert [x['id'] for x in api.get('/admin/audit-queue',headers=auth(3,'auditor')).json()['items']] == [2]
+    assert api.get('/admin/audit-queue',headers=auth(6,'auditor')).json()['items'] == []
+    assert api.post('/tenders/2/milestones/0/audit',headers=auth(6,'auditor')).status_code == 403
+    assert api.post('/tenders/2/milestones/0/approve',headers=auth(4,'admin')).status_code == 403

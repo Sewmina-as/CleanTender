@@ -6,6 +6,7 @@ import { postJson } from "./bidReceipt";
 export type ActionState = { state: "idle" | "queued" | "running" | "failed"; error: string | null; position: number | null };
 export type TenderActions = {
   escrow_locked: boolean;
+  can_audit?: boolean;
   no_winner: boolean;
   revealed_bids: number;
   refund_enabled: boolean;

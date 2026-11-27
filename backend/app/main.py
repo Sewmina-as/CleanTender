@@ -9,6 +9,7 @@ from starlette.responses import Response
 from app.core.config import settings
 from app.core.errors import AppError, register_exception_handlers
 from app.db.session import engine
+from app.services.readiness import missing_schema
 from app.routers import admin, auth, bids, documents, events, milestones, tenders
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
@@ -50,6 +51,7 @@ def chain_config() -> dict[str, object]:
     """Tells the frontend where sealed bids live, so it shows the right forms."""
     return {
         "winner_source": "midnight" if settings.midnight_mode else "database",
+        "escrow_wallet_mode": "platform_managed_testnet",
         "placeholders_allowed": settings.placeholders_allowed,
         "auto_open": bool(settings.open_tender_command.strip()),
         "refund": bool(settings.refund_command.strip()),
@@ -58,6 +60,7 @@ def chain_config() -> dict[str, object]:
             settings.midnight_mode and settings.midnight_bid_command.strip() and settings.midnight_reveal_command.strip()
         ),
         "midnight_cutoff_minutes": settings.midnight_cutoff_minutes,
+        "demo_accounts_enabled": settings.demo_accounts_enabled,
     }
 
 
@@ -66,8 +69,11 @@ def ready() -> dict[str, str]:
     try:
         with engine.connect() as conn:
             conn.execute(text("SELECT 1"))
+            missing = missing_schema(conn)
     except Exception as exc:
         raise AppError(503, "database_unavailable", "Database is not reachable") from exc
+    if missing:
+        raise AppError(503, "migration_required", "Database schema is outdated. Run python apply_migrations.py from backend.")
     return {"status": "ready"}
 
 

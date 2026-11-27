@@ -140,9 +140,16 @@ def get_principal(
     if auth_header and auth_header.scheme.lower() == "bearer":
         payload = decode_access_token(auth_header.credentials)
         if payload and "sub" in payload:
-            user_id = int(payload["sub"])
+            try:
+                user_id = int(payload["sub"])
+            except (TypeError, ValueError):
+                raise AppError(401, "invalid_session", "Sign in again to continue")
             user = db.scalar(select(User).where(User.id == user_id))
             if user:
+                # Disable previously issued demo sessions as well as new logins.
+                from app.routers.auth import DEMO_EMAILS
+                if user.email in DEMO_EMAILS and not settings.demo_accounts_enabled:
+                    raise AppError(401, "demo_disabled", "Demo accounts are disabled. Sign in with another account.")
                 return Principal(
                     role=user.role,  # type: ignore[arg-type]
                     user_id=user.id,

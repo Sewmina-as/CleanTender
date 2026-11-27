@@ -41,8 +41,8 @@ export default function BidForm({
 }) {
   const router = useRouter();
   const { user } = useAuth();
-  const { address, isConnected, openModal } = useWallet();
-  const walletKey = paymentKeyHash(address);
+  const { address, isConnected, openModal, walletKey: connectedWalletKey } = useWallet();
+  const walletKey = connectedWalletKey === "demo" ? null : paymentKeyHash(address);
   const [payoutKey, setPayoutKey] = useState("");
   const [chainStatus, setChainStatus] = useState<MidnightStatus | null>(null);
   const closesAt = biddingEnd ? new Date(biddingEnd).getTime() - cutoffMinutes * 60_000 : null;
@@ -146,7 +146,7 @@ export default function BidForm({
       )}
 
 
-      {!user || (user.role !== "vendor" && user.role !== "admin") ? (
+      {!user || user.role !== "vendor" ? (
         <div className="callout info">
           {user ? (
             <>You are signed in as a <b>{user.role}</b>. Only vendors can bid.</>

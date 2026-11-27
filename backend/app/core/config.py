@@ -17,7 +17,8 @@ class Settings(BaseSettings):
                     return "postgresql+psycopg://" + value[len(prefix):]
         return value
     # "development" seeds the demo accounts; anything else (e.g. "production") does not.
-    app_env: str = "development"
+    app_env: str = "production"
+    enable_demo_accounts: bool = False
     cors_origins: str = "http://localhost:3000"
 
     # Admin API key (plain string, compared with hmac.compare_digest)
@@ -69,6 +70,7 @@ class Settings(BaseSettings):
     # Midnight mode, website bidding (contract v2). Run in RELAYER_READ_WORKDIR. Examples:
     #   wsl -d Ubuntu -- bash -ic "cd ~/cleantender/midnight-hello && npx tsx scripts/submit-bid.ts {contract} {bidder} {commitment}"
     #   wsl -d Ubuntu -- bash -ic "cd ~/cleantender/midnight-hello && npx tsx scripts/submit-reveal.ts {contract} {secret} {amount} {payout}"
+    midnight_deploy_command: str = ""
     midnight_bid_command: str = ""
     midnight_reveal_command: str = ""
     # Website bidding / revealing stops this many minutes before each deadline, so every request
@@ -83,6 +85,10 @@ class Settings(BaseSettings):
     @property
     def is_development(self) -> bool:
         return self.app_env.strip().lower() in ("development", "dev", "local")
+
+    @property
+    def demo_accounts_enabled(self) -> bool:
+        return self.is_development and self.enable_demo_accounts
 
     @property
     def midnight_mode(self) -> bool:

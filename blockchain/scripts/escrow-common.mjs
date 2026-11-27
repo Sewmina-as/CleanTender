@@ -18,7 +18,7 @@ export const API_URL = (process.env.API_URL ?? "http://localhost:8000").replace(
 
 export function provider() {
   const key = process.env.BLOCKFROST_KEY;
-  if (!key) throw new Error("Set BLOCKFROST_KEY (or BLOCKFROST_PROJECT_ID in backend/.env) first.");
+  if (!key || !key.startsWith("preprod") || key.includes("XXXX")) throw new Error("Set a valid Cardano preprod Blockfrost project ID in backend/.env. Mainnet is not supported.");
   return new BlockfrostProvider(key);
 }
 
@@ -123,8 +123,24 @@ export async function collateralOf(wallet, utxos) {
 }
 
 export async function fetchTender(id, api = API_URL) {
-  const res = await fetch(`${api}/tenders/${id}`);
-  if (!res.ok) throw new Error(`Could not load tender ${id} from ${api} (HTTP ${res.status}).`);
+  // Drafts are private. The server-side escrow scripts authenticate with the
+  // same configured service credential used to publish tenders.
+  const base = api.replace(/\/$/, "");
+  const key = process.env.ADMIN_API_KEY;
+  if (!key) throw new Error("Set ADMIN_API_KEY in backend/.env before loading a draft tender.");
+  // Do not forward the service credential to an arbitrary CLI URL or redirect.
+  if (new URL(base).origin !== new URL(API_URL).origin) {
+    throw new Error("Tender API must match the configured API_URL origin.");
+  }
+  const res = await fetch(`${base}/tenders/${id}`, {
+    headers: { "X-API-Key": key },
+    redirect: "error",
+    signal: AbortSignal.timeout(15000),
+  });
+  if (res.status === 401 || res.status === 403) {
+    throw new Error("Tender API denied access. Check that the backend and Cardano scripts use the same ADMIN_API_KEY, then restart the backend and worker.");
+  }
+  if (!res.ok) throw new Error(`Could not load tender ${id} from ${base} (HTTP ${res.status}).`);
   return res.json();
 }
 

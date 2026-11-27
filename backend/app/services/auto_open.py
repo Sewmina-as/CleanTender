@@ -80,10 +80,7 @@ def request(db: Session, tender: Tender) -> OpenState:
         minimum_bid([m.amount_lovelace for m in tender.milestones])
     except ValueError as exc:
         raise AppError(422, "invalid_plan", str(exc)) from exc
-    from app.models.user import User
-    auditor = db.get(User, settings.auditor_user_id) if settings.auditor_user_id else None
-    if auditor is None or auditor.role != "auditor" or auditor.id == tender.creator_id:
-        raise AppError(409, "auditor_unconfigured", "Configure AUDITOR_USER_ID for an existing independent auditor account before opening a v2 tender.")
+    from app.services import auditor_assignment
     current = state_of(db, tender)
     if current.state in ("queued", "running"):
         return current
@@ -97,7 +94,8 @@ def request(db: Session, tender: Tender) -> OpenState:
             f"Bidding must remain open for at least {int(lead.total_seconds() / 60)} minutes before deployment. "
             "edit the deadlines first.",
         )
-    record_event(db, chain="cardano", event_type=REQUESTED, tender_id=tender.id, tx_hash=None)
+    auditor_id = auditor_assignment.assign(db, tender, legacy=current.state == "failed")
+    record_event(db, chain="cardano", event_type=REQUESTED, tender_id=tender.id, tx_hash=None, payload={"assigned_auditor_id": auditor_id})
     db.commit()
     return state_of(db, tender)
 
@@ -128,7 +126,7 @@ def _tail(path: str) -> str:
         with open(path, encoding="utf-8", errors="replace") as fh:
             lines = [ln.rstrip() for ln in fh if ln.strip() and "ExperimentalWarning" not in ln
                      and "--trace-warnings" not in ln]
-        return "\n".join(lines[-8:])
+        return "\n".join(lines[-80:])
     except OSError:
         return ""
 
@@ -179,6 +177,12 @@ def step(db: Session) -> None:
     # 2. new requests
     for tender in db.scalars(select(Tender).where(Tender.status == "draft")).all():
         if tender.id in _running or state_of(db, tender).state != "queued":
+            continue
+        try:
+            from app.services import auditor_assignment
+            auditor_assignment.assign(db, tender, legacy=tender.assigned_auditor_id is None)
+        except AppError as exc:
+            _fail(db, tender.id, exc.message)
             continue
         try:
             argv = build_argv(settings.open_tender_command, {"tender": str(tender.id)})

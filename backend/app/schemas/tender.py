@@ -109,6 +109,7 @@ class TenderOut(BaseModel):
     winning_bid: int | None
     awarded_tx: str | None
     creator_id: int | None = None
+    assigned_auditor_id: int | None = None
     created_at: datetime
     updated_at: datetime
 

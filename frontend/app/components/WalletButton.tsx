@@ -3,7 +3,7 @@ import { useState } from "react";
 import { useWallet } from "@/lib/walletContext";
 
 export default function WalletButton() {
-  const { isConnected, shortAddress, walletName, balanceAda, openModal, disconnect } = useWallet();
+  const { isConnected, shortAddress, walletName, balanceAda, walletKey, openModal, disconnect } = useWallet();
   const [dropdownOpen, setDropdownOpen] = useState(false);
 
   if (!isConnected) {
@@ -39,9 +39,9 @@ export default function WalletButton() {
         }}
       >
         <span style={{ width: 8, height: 8, borderRadius: "50%", background: "#10b981" }} />
-        <span>{shortAddress}</span>
+        <span>{walletKey === "demo" ? "Display only" : shortAddress}</span>
         <span className="pill2 approved" style={{ padding: "1px 8px" }}>
-          {balanceAda} ₳
+          {walletKey === "demo" ? "Demo" : `${balanceAda} ₳`}
         </span>
       </button>
 

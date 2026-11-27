@@ -201,3 +201,9 @@ button,input,select,textarea{font:inherit}button{cursor:pointer}button:disabled{
 
 /* Horosyx product identity */
 .brand-wordmark{display:flex;flex-direction:column;line-height:1.05;gap:3px;white-space:nowrap}.brand-wordmark small{font-size:.48rem;letter-spacing:.17em;font-weight:750;opacity:.75}.logo-mark{flex:none;position:relative;background:#102439;border-radius:7px;box-shadow:inset 0 0 0 1px #a8eacb66}.logo-mark:before{content:"";position:absolute;inset:3px;background:#a8eacb;clip-path:polygon(50% 0,100% 26%,100% 74%,50% 100%,0 74%,0 26%,50% 0,50% 15%,13% 34%,13% 66%,50% 85%,87% 66%,87% 34%,50% 15%)}.logo-mark:after{content:"";position:absolute;left:32%;top:33%;width:35%;height:19%;border-left:2px solid #a8eacb;border-bottom:2px solid #a8eacb;transform:rotate(-45deg)}.lp-brand-credit{display:grid;gap:4px;margin-top:16px;font-size:.75rem;color:#526579}.lp-brand-credit>span{font-size:.64rem;letter-spacing:.12em;text-transform:uppercase;color:#08745e;font-weight:800}.lp-brand-credit strong{font-size:.9rem;color:#102439}.lp-brand-credit small{font-size:.73rem}.lp-footer .logo{width:max-content}.lp-footer-bottom{flex-wrap:wrap}@media(max-width:420px){.brand-wordmark small{font-size:.44rem}}
+
+/* Audit history: readable on narrow screens and with reduced motion. */
+.ct-timeline {list-style:none;padding:0;margin:18px 0;display:grid;gap:0;}
+.ct-timeline li {display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:14px 0 14px 18px;border-left:2px solid #a8eacb;border-bottom:1px solid rgba(82,101,121,.12);}
+.ct-timeline li b {text-transform:capitalize;display:block;}
+.ct-timeline li small {display:block;color:var(--muted);margin-top:4px;}

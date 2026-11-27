@@ -16,7 +16,7 @@ from app.schemas.tender import (
     TenderOut,
     TenderPatch,
 )
-from app.services import auto_open, chain_actions, settlement
+from app.services import auto_open, chain_actions, settlement, auditor_assignment
 from app.services import tender_lifecycle as lifecycle
 
 router = APIRouter(prefix="/tenders", tags=["tenders"])
@@ -121,6 +121,7 @@ def tender_actions(tender_id: int, db: DbSession, who: Viewer) -> dict[str, obje
     tender = lifecycle.get_tender(db, tender_id)
     ensure_can_view(who, tender)
     return {
+        "can_audit": who.role == "auditor" and auditor_assignment.can_audit(tender, who.user_id),
         "escrow_locked": chain_actions.escrow_is_real(db, tender),
         "no_winner": chain_actions.no_winner(db, tender),
         "revealed_bids": chain_actions.revealed_count(db, tender_id),

@@ -9,6 +9,7 @@ import WalletModal from "./WalletModal";
 const DEFAULT_LINKS: [string, string][] = [
   ["Home", "/"],
   ["Tenders", "/tenders"],
+  ["Transparency", "/transparency"],
 
 ];
 
@@ -26,7 +27,7 @@ export default function SiteHeader({
 }) {
   const {user}=useAuth();
   const [menuOpen,setMenuOpen]=useState(false);
-  const visibleLinks: [string,string][] = [...links.filter(([,href])=>href!=="/admin"&&href!=="/dashboard"), ...(user?[["Workspace", `/dashboard/${user.role}`] as [string,string]]:[])];
+  const visibleLinks: [string,string][] = [...links.filter(([,href])=>href!=="/admin"&&href!=="/dashboard"), ...(!links.some(([,href])=>href==="/transparency")?[["Transparency","/transparency"] as [string,string]]:[]), ...(user?[["Workspace", `/dashboard/${user.role}`] as [string,string]]:[])];
   const pathname = usePathname() ?? "/";
   useEffect(()=>setMenuOpen(false),[pathname]);
   const solid = stuck === undefined ? "solid" : stuck ? "stuck" : "";

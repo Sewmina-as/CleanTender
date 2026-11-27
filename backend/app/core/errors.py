@@ -8,6 +8,7 @@ from fastapi.encoders import jsonable_encoder
 from fastapi.exceptions import RequestValidationError
 from fastapi.responses import JSONResponse
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from sqlalchemy.exc import OperationalError, ProgrammingError, IntegrityError
 
 logger = logging.getLogger(__name__)
 
@@ -76,6 +77,23 @@ def register_exception_handlers(app: FastAPI) -> None:
     @app.exception_handler(RequestValidationError)
     async def _validation_error(_: Request, exc: RequestValidationError) -> JSONResponse:
         return error_response(422, "validation_error", _summarise_validation(exc))
+
+    @app.exception_handler(OperationalError)
+    async def _database_unavailable(_: Request, exc: OperationalError) -> JSONResponse:
+        logger.warning("database operation unavailable (%s)", type(exc).__name__)
+        return error_response(503, "database_unavailable", "Database unavailable. Check the database connection and try again.")
+
+    @app.exception_handler(ProgrammingError)
+    async def _schema_error(_: Request, exc: ProgrammingError) -> JSONResponse:
+        if getattr(exc.orig, "sqlstate", None) in {"42703", "42P01"}:
+            logger.error("database schema mismatch; apply migrations")
+            return error_response(503, "migration_required", "Database schema is outdated. Ask the operator to run apply_migrations.py.")
+        logger.error("database query failed")
+        return error_response(500, "database_error", "Database query failed. Contact the operator.")
+
+    @app.exception_handler(IntegrityError)
+    async def _integrity_error(_: Request, exc: IntegrityError) -> JSONResponse:
+        return error_response(409, "data_conflict", "The request conflicts with an existing record. Refresh and try again.")
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception) -> JSONResponse:

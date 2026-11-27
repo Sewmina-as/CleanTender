@@ -6,7 +6,19 @@ import { useAuth } from "@/lib/authContext";
 import PageHeader from "../../components/PageHeader";
 import SiteHeader from "../../components/SiteHeader";
 
-const toLovelace = (ada: string) => Math.round(parseFloat(ada || "0") * 1_000_000);
+// Convert decimal input exactly (no floating-point monetary rounding or parseFloat suffixes).
+const toLovelace = (ada: string) => {
+  const clean = ada.trim();
+  if (!clean) return 0;
+  if (!/^\d+(\.\d{1,6})?$/.test(clean)) return NaN;
+  const [whole, fraction = ""] = clean.split(".");
+  const value = Number(whole) * 1_000_000 + Number(fraction.padEnd(6, "0"));
+  return Number.isSafeInteger(value) ? value : NaN;
+};
+const localDate = (minutes: number) => {
+  const date = new Date(Date.now() + minutes * 60_000);
+  return new Date(date.getTime() - date.getTimezoneOffset() * 60_000).toISOString().slice(0, 16);
+};
 
 export default function NewTenderPage() {
   const router = useRouter();
@@ -29,16 +41,17 @@ export default function NewTenderPage() {
     e.preventDefault();
     setError("");
     if (title.trim().length < 3) return setError("Give the tender a title (at least 3 characters).");
-    if (budgetLovelace <= 0) return setError("Enter a budget above 0.");
+    if (!Number.isSafeInteger(budgetLovelace) || budgetLovelace <= 0) return setError("Enter a budget above 0.");
     if (!biddingEnd || !revealEnd) return setError("Choose both deadlines.");
     if (new Date(revealEnd) <= new Date(biddingEnd)) return setError("The reveal deadline must be after the bidding deadline.");
+    if (milestones.some(m => !Number.isSafeInteger(toLovelace(m)))) return setError("Use valid ADA amounts with up to six decimal places.");
     const parts = milestones.filter((m) => toLovelace(m) > 0);
     if (parts.length === 0) return setError("Add at least one milestone.");
     if (total !== budgetLovelace) return setError("The milestones must add up to the budget.");
 
     setSaving(true);
     try {
-      await createTender({
+      const tender = await createTender({
         title: title.trim(),
         description,
         category,
@@ -48,7 +61,7 @@ export default function NewTenderPage() {
         auto_publish: autoPublish,
         milestones: parts.map((m) => ({ amount_lovelace: toLovelace(m) })),
       });
-      router.push("/tenders?view=mine");
+      router.push(`/tenders/${tender.id}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not create the tender.");
       setSaving(false);
@@ -76,6 +89,15 @@ export default function NewTenderPage() {
         </div>
       )}
 
+      {user?.role === "buyer" && <div className="callout info" style={{marginBottom: 20}}>
+        <b>Need a sample for the hackathon?</b> Fill a fresh example tender; this does not publish or spend anything until you submit.
+        <p><button type="button" className="dash-secondary" onClick={() => {
+          setTitle("Solar Power Installation for a Public Hospital");
+          setDescription("Supply, install and inspect a solar power system. Example procurement for the local testnet demonstration.");
+          setCategory("construction"); setBudget("10"); setMilestones(["2", "3", "5"]);
+          setBiddingEnd(localDate(45)); setRevealEnd(localDate(85)); setAutoPublish(false); setError("");
+        }}>Fill example draft</button></p>
+      </div>}
       <form onSubmit={onSubmit} className="form" noValidate>
         <label className="field">Title
           <input value={title} onChange={(e) => setTitle(e.target.value)} maxLength={200} />
@@ -129,7 +151,7 @@ export default function NewTenderPage() {
           </small>
         </fieldset>
 
-        <label><input type="checkbox" checked={autoPublish} onChange={e => setAutoPublish(e.target.checked)} /> Automatically deploy and fund escrow from the platform testnet wallet when created</label>
+        <label><input type="checkbox" checked={autoPublish} onChange={e => setAutoPublish(e.target.checked)} /> Automatically assign an auditor, deploy the contract and fund escrow from the platform testnet wallet when created</label>
         {error && <p role="alert" className="err">{error}</p>}
         <button className="btn" type="submit" disabled={saving} style={{ border: 0, cursor: "pointer", justifySelf: "start" }}>
           {saving ? "Creating…" : "Create tender"}

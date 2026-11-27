@@ -24,8 +24,8 @@ export default function RevealForm({
   const router = useRouter();
   const [chainStatus, setChainStatus] = useState<MidnightStatus | null>(null);
   const onlineClosed = midnight && Date.now() >= new Date(revealEnd).getTime() - cutoffMinutes * 60_000;
-  const { address, isConnected, openModal } = useWallet();
-  const walletKey = paymentKeyHash(address);
+  const { address, isConnected, openModal, walletKey: connectedWalletKey } = useWallet();
+  const walletKey = connectedWalletKey === "demo" ? null : paymentKeyHash(address);
   const [mode, setMode] = useState<Mode>("receipt");
   const [receipt, setReceipt] = useState<BidReceipt | null>(null);
   const [legacyKey, setLegacyKey] = useState("");

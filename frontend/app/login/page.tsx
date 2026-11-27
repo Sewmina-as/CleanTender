@@ -1,10 +1,11 @@
 "use client";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import PageHeader from "../components/PageHeader";
 import SiteHeader from "../components/SiteHeader";
 import { useAuth } from "@/lib/authContext";
+import { request } from "@/lib/api";
 
 const DEMO_LOGINS = [
   {
@@ -21,6 +22,8 @@ const DEMO_LOGINS = [
     email: "vendor@apex.io",
     sub: "Midnight ZK Bidding & Contractor",
   },
+  { role: "vendor", label: "Vendor B (Second supplier)", icon: "💼", email: "vendor2@example.test", sub: "Competing confidential bid" },
+  { role: "admin", label: "Administrator (Horosyx)", icon: "⚙", email: "admin@example.test", sub: "Local demo operations" },
   {
     role: "auditor",
     label: "Auditor (National Audit Office)",
@@ -37,6 +40,14 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
+  const [demoEnabled, setDemoEnabled] = useState(false);
+  useEffect(() => {
+    let active = true;
+    request<{ demo_accounts_enabled: boolean }>("/config/chain")
+      .then(config => { if (active) setDemoEnabled(config.demo_accounts_enabled); })
+      .catch(() => { /* Normal sign-in still available if configuration cannot be read. */ });
+    return () => { active = false; };
+  }, []);
 
   async function handleLogin(targetEmail: string, targetPass: string) {
     setError("");
@@ -64,14 +75,14 @@ export default function LoginPage() {
       <PageHeader title="Sign In to CleanTender" intro="Sign in with your account. CleanTender automatically opens your assigned workspace." />
 
       {/* 1-Click Demo Profiles for Judges */}
-      {process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGINS === "true" && <div className="card" style={{ padding: "20px 24px", marginBottom: 28, border: "1.5px solid var(--o1)" }}>
+      {demoEnabled && <div className="card" style={{ padding: "20px 24px", marginBottom: 28, border: "1.5px solid var(--o1)" }}>
         <span className="eyebrow" style={{ display: "block", marginBottom: 10 }}>
           Development-only demo accounts
         </span>
         <div style={{ display: "grid", gap: 10 }}>
           {DEMO_LOGINS.map((demo) => (
             <button
-              key={demo.role}
+              key={demo.email}
               type="button"
               disabled={loading}
               onClick={() => handleLogin(demo.email, "CleanTender2026!")}

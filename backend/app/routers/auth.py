@@ -20,47 +20,30 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 DbSession = Annotated[Session, Depends(get_db)]
 
 
-def seed_demo_users_if_empty(db: Session) -> None:
-    """Seeds default demo users if they do not exist."""
-    demos = [
-        {
-            "email": "buyer@health.gov",
-            "password": "CleanTender2026!",
-            "full_name": "Dr. Malik Jayasuriya",
-            "role": "buyer",
-            "organization": "Ministry of Health, Sri Lanka",
-            "wallet_address": "addr_test1qr05n3r02weqt8mpr5yf9vvnzhqzg707wd55xwh5g8vnzt40ztrvw8yq7v2r4lk0slfw3lzzmj9sqfv65uqyzm7vm77qh30u2e",
-        },
-        {
-            "email": "vendor@apex.io",
-            "password": "CleanTender2026!",
-            "full_name": "Kasun Fernando",
-            "role": "vendor",
-            "organization": "Apex Engineering & Power Ltd",
-            "wallet_address": "addr_test1qz2fxv2umyhttkxyxp8x0dlpdt3k6cwng5pxj3jhsydzer3jcu5d8ps7zex2k2xt3uqxgjqnnj83ws8lhrn648jjxtwq2ytjqp",
-        },
-        {
-            "email": "auditor@transparency.org",
-            "password": "CleanTender2026!",
-            "full_name": "Elena Silva",
-            "role": "auditor",
-            "organization": "National Audit Commission",
-            "wallet_address": None,
-        },
-    ]
+# Fixed credentials are intentionally restricted to a disposable local demo database.
+DEMO_USERS = (
+    ("buyer@health.gov", "Demo Buyer", "buyer", "Hospital procurement (demo)"),
+    ("vendor@apex.io", "Demo Vendor A", "vendor", "Apex Engineering (demo)"),
+    ("vendor2@example.test", "Demo Vendor B", "vendor", "Second supplier (demo)"),
+    ("auditor@transparency.org", "Demo Auditor", "auditor", "Independent audit (demo)"),
+    ("admin@example.test", "Demo Administrator", "admin", "Horosyx (demo)"),
+)
+DEMO_EMAILS = {row[0] for row in DEMO_USERS}
+DEMO_PASSWORD = "CleanTender2026!"
 
-    for d in demos:
-        existing = db.scalar(select(User).where(User.email == d["email"]))
-        if not existing:
-            u = User(
-                email=d["email"],
-                password_hash=hash_password(d["password"]),
-                full_name=d["full_name"],
-                role=d["role"],
-                organization=d["organization"],
-                wallet_address=d["wallet_address"],
-            )
-            db.add(u)
+
+def seed_demo_users_if_empty(db: Session) -> None:
+    """Idempotent seeding; never overwrite existing roles, passwords or wallet data."""
+    if not settings.demo_accounts_enabled:
+        return
+    # Serialize startup/login requests so unique email inserts cannot race.
+    if db.get_bind().dialect.name == "postgresql":
+        from sqlalchemy import text
+        db.execute(text("SELECT pg_advisory_xact_lock(634780113)"))
+    for email, name, role, organization in DEMO_USERS:
+        if db.scalar(select(User.id).where(User.email == email)) is None:
+            db.add(User(email=email, full_name=name, role=role, organization=organization,
+                        password_hash=hash_password(DEMO_PASSWORD), wallet_address=None))
     db.commit()
 
 
@@ -68,8 +51,8 @@ def seed_demo_users_if_empty(db: Session) -> None:
 def register(user_in: UserCreate, db: DbSession) -> Token:
     if user_in.role != "vendor":
         raise AppError(403, "forbidden", "Buyer and auditor accounts must be provisioned by an administrator")
-    if user_in.role == "admin":
-        raise AppError(403, "forbidden", "Admin accounts cannot be created through sign-up")
+    if user_in.email in DEMO_EMAILS:
+        raise ConflictError("reserved_email", "This email is reserved for the local demonstration.")
     existing = db.scalar(select(User).where(User.email == user_in.email.lower()))
     if existing:
         raise ConflictError("email_exists", "A user with this email already exists")
@@ -92,8 +75,10 @@ def register(user_in: UserCreate, db: DbSession) -> Token:
 
 @router.post("/login", response_model=Token)
 def login(login_in: UserLogin, db: DbSession) -> Token:
-    if settings.is_development:
+    if settings.demo_accounts_enabled:
         seed_demo_users_if_empty(db)
+    elif login_in.email.strip().lower() in DEMO_EMAILS:
+        raise AppError(403, "demo_disabled", "Demo accounts are disabled. Use an individually provisioned account.")
     user = db.scalar(select(User).where(User.email == login_in.email.lower()))
     if not user or not verify_password(login_in.password, user.password_hash):
         raise AppError(401, "invalid_credentials", "Invalid email or password")
@@ -109,7 +94,7 @@ def me(current_user: Annotated[User, Depends(get_current_user)]) -> User:
 
 @router.post("/seed", status_code=status.HTTP_200_OK)
 def seed(db: DbSession) -> dict[str, str]:
-    if not settings.is_development:
+    if not settings.demo_accounts_enabled:
         raise AppError(403, "forbidden", "Demo accounts are only available in development")
     seed_demo_users_if_empty(db)
     return {"status": "ok", "message": "Demo users seeded successfully"}

@@ -13,3 +13,7 @@
 **/bid-secrets/
 **/storage/
 **/_backup_*/
+
+**/.runtime/
+**/*.tsbuildinfo
+**/winner.json

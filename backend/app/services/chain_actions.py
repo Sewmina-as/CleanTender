@@ -256,8 +256,8 @@ def step(db: Session) -> None:
         del _running[tender_id]
         _finish(db, tender_id, run, code, timed_out)
 
-    from app.services import auto_open
-    if _running or auto_open.active():
+    from app.services import auto_open, midnight_jobs
+    if _running or auto_open.active() or midnight_jobs.active():
         return
     if not (enabled("refund") or enabled("release")):
         return

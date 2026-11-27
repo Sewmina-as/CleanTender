@@ -1,7 +1,7 @@
 from typing import Annotated, Any
 
 from fastapi import APIRouter, Depends
-from sqlalchemy import func, select
+from sqlalchemy import func, select, or_, and_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -17,7 +17,7 @@ from app.schemas.user import UserCreate, UserOut
 from app.core.errors import ConflictError
 from sqlalchemy.exc import IntegrityError
 from app.schemas.chain import RelayJobOut, SyncResult
-from app.services import chain_sync, midnight, midnight_sync, relayer
+from app.services import chain_sync, midnight, midnight_sync, relayer, readiness
 from app.services import tender_lifecycle as lifecycle
 
 router = APIRouter(prefix="/admin", tags=["admin"])
@@ -69,6 +69,7 @@ def get_admin_overview(
     return {
         "health": {
             "database": "online",
+            "worker": readiness.worker_status(),
             "cardano_preprod": "configured" if settings.blockfrost_project_id else "offline",
             "midnight_indexer": "configured" if settings.midnight_mode else "not used",
             "winner_source": "midnight" if settings.midnight_mode else "database",
@@ -165,5 +166,8 @@ def provision_user(body: UserCreate, db: DbSession) -> User:
 
 @router.get("/audit-queue")
 def audit_queue(db: DbSession, who: Annotated[Principal, Depends(require_roles("auditor"))]) -> dict[str, Any]:
-    rows = db.execute(select(Tender.id, Tender.title, Milestone.position, Milestone.amount_lovelace).join(Milestone, Milestone.tender_id == Tender.id).where(Tender.status == "awarded", Milestone.status == "approved", Milestone.auditor_approved_at.is_(None)).order_by(Tender.id, Milestone.position).limit(200)).all()
-    return {"authorized": bool(settings.auditor_user_id and who.user_id == settings.auditor_user_id), "items": [dict(row._mapping) for row in rows]}
+    assigned = Tender.assigned_auditor_id == who.user_id
+    if settings.auditor_user_id and who.user_id == settings.auditor_user_id:
+        assigned = or_(assigned, and_(Tender.assigned_auditor_id.is_(None), Tender.escrow_version == 2))
+    rows = db.execute(select(Tender.id, Tender.title, Milestone.position, Milestone.amount_lovelace).join(Milestone, Milestone.tender_id == Tender.id).where(assigned, Tender.creator_id != who.user_id, Tender.status == "awarded", Tender.escrow_version == 2, Milestone.status == "approved", Milestone.auditor_approved_at.is_(None)).order_by(Tender.id, Milestone.position).limit(200)).all()
+    return {"authorized": True, "items": [dict(row._mapping) for row in rows]}

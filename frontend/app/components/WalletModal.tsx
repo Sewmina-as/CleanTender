@@ -53,7 +53,7 @@ export default function WalletModal() {
         </div>
 
         <p className="muted sm" style={{ marginBottom: 20 }}>
-          Connect your Cardano wallet to verify vendor identity, sign smart contracts, and interact with the milestone escrow.
+          Connect a Cardano wallet to read its balance and use its payout address. In this testnet release, escrow funding and signing still use platform-managed wallets.
         </p>
 
         {error && (
@@ -69,7 +69,7 @@ export default function WalletModal() {
               key={w.key}
               type="button"
               disabled={isConnecting}
-              onClick={() => connect(w.key)}
+              onClick={() => { void connect(w.key).catch(() => undefined); }}
               style={{
                 display: "flex",
                 alignItems: "center",
@@ -100,10 +100,11 @@ export default function WalletModal() {
             </button>
           ))}
 
-          {/* Quick Demo Preprod Wallet (Crucial for live judging / browsers without Lace extension) */}
+          {/* Display-only demo, never usable for payout. */}
+          {process.env.NEXT_PUBLIC_ENABLE_DEMO_LOGINS === "true" && (
           <div style={{ margin: "8px 0 4px", borderTop: "1px dashed rgba(46,42,92,.15)", paddingTop: 12 }}>
             <span className="eyebrow" style={{ display: "block", marginBottom: 8 }}>
-              UniHack Demo Testing
+              Horosyx Demo Testing
             </span>
             <button
               type="button"
@@ -124,15 +125,16 @@ export default function WalletModal() {
             >
               <div>
                 <b style={{ display: "block", fontSize: ".92rem", color: "var(--ink)" }}>
-                  ⚡ Preprod Testnet Demo Wallet
+                  Display-only demo wallet
                 </b>
                 <small className="muted" style={{ fontSize: ".72rem" }}>
-                  Instant connect with 8,420 test ADA (No extension needed)
+                  No real balance, signing or payout capability
                 </small>
               </div>
               <span className="pill" style={{ fontSize: ".6rem" }}>Demo Mode</span>
             </button>
           </div>
+          )}
         </div>
       </div>
     </div>
