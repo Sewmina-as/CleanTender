@@ -126,7 +126,7 @@ def _tail(path: str) -> str:
         with open(path, encoding="utf-8", errors="replace") as fh:
             lines = [ln.rstrip() for ln in fh if ln.strip() and "ExperimentalWarning" not in ln
                      and "--trace-warnings" not in ln]
-        return "\n".join(lines[-80:])
+        return "\n".join(lines[-8:])
     except OSError:
         return ""
 

@@ -6,6 +6,7 @@ export type Tender = {
   id: number;
   title: string;
   description: string;
+  qualification_requirements?: string;
   category: string;
   budget_lovelace: number;
   bidding_end: string;
@@ -27,6 +28,8 @@ export type Milestone = {
   status: "pending" | "approved" | "released";
   release_tx?: string | null;
   auditor_approved_at?: string | null;
+  review_note?: string | null;
+  review_requested_at?: string | null;
 };
 
 export type Bid = {
@@ -46,6 +49,7 @@ export type TenderDocument = {
 export type NewTender = {
   title: string;
   description: string;
+  qualification_requirements?: string;
   category: string;
   budget_lovelace: number;
   bidding_end: string;
@@ -89,8 +93,14 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const listTenders = (filters: { creatorId?: number; status?: TenderStatus; includeDrafts?: boolean } = {}) => {
-  const params = new URLSearchParams({limit:"200"});
+export const listTenders = (filters: { creatorId?: number; assignedAuditorId?:number; status?: TenderStatus; includeDrafts?: boolean; limit?: number; offset?: number; query?: string; phase?: string; sort?: string; category?: string } = {}) => {
+  const params = new URLSearchParams({limit:String(filters.limit ?? 200)});
+  if(filters.offset)params.set("offset",String(filters.offset));
+  if(filters.query)params.set("q",filters.query);
+  if(filters.phase)params.set("phase",filters.phase);
+  if(filters.category)params.set("category",filters.category);
+  if(filters.sort)params.set("sort",filters.sort);
+  if(filters.assignedAuditorId)params.set("assigned_auditor_id",String(filters.assignedAuditorId));
   if(filters.creatorId)params.set("creator_id",String(filters.creatorId));
   if(filters.status)params.set("status",filters.status);
   if(filters.includeDrafts)params.set("include_drafts","true");

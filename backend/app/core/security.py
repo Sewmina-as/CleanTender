@@ -78,15 +78,17 @@ def _b64url_decode(s: str) -> bytes:
 
 
 def create_access_token(
-    user_id: int, role: str, email: str, expires_delta: timedelta | None = None
+    user_id: int, role: str, email: str, expires_delta: timedelta | None = None, *, session_version: int = 0
 ) -> str:
     now = datetime.now(UTC)
     exp = now + (expires_delta or timedelta(days=TOKEN_EXPIRY_DAYS))
     header = {"alg": ALGORITHM, "typ": "JWT"}
     payload = {
         "sub": str(user_id),
+        "profile": settings.profile,
         "email": email,
         "role": role,
+        "sv": session_version,
         "iat": int(now.timestamp()),
         "exp": int(exp.timestamp()),
     }
@@ -114,6 +116,8 @@ def decode_access_token(token: str) -> dict | None:
             return None
 
         payload = json.loads(_b64url_decode(pld_b64).decode("utf-8"))
+        if payload.get("profile", "legacy") != settings.profile:
+            return None
         if "exp" in payload and datetime.now(UTC).timestamp() > payload["exp"]:
             return None
         return payload
@@ -146,6 +150,8 @@ def get_principal(
                 raise AppError(401, "invalid_session", "Sign in again to continue")
             user = db.scalar(select(User).where(User.id == user_id))
             if user:
+                if not user.is_active or payload.get("sv", 0) != user.session_version:
+                    raise AppError(401, "invalid_session", "Account or session is no longer active. Sign in again.")
                 # Disable previously issued demo sessions as well as new logins.
                 from app.routers.auth import DEMO_EMAILS
                 if user.email in DEMO_EMAILS and not settings.demo_accounts_enabled:
@@ -156,6 +162,8 @@ def get_principal(
                     subject=user.email,
                     user=user,
                 )
+
+        raise AppError(401, "invalid_session", "Sign in again to continue")
 
     # 2. Admin API key check
     expected = settings.admin_api_key

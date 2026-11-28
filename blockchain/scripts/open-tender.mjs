@@ -20,7 +20,7 @@ import { minimumBid } from "./settlement.mjs";
 import { lockTender } from "./lock.mjs";
 
 const DEFAULT_DEPLOY =
-  'wsl -d Ubuntu -- bash -lc "cd ~/cleantender/midnight-hello-v3 && ' +
+  'wsl -d Ubuntu -- bash -lc "cd ~/cleantender/midnight-hello && ' +
   'yarn -s vite-node scripts/deploy-tender.ts --params {tender} {budget} {bidding_end} {reveal_end} {minimum}"';
 
 const args = process.argv.slice(2);
@@ -41,6 +41,7 @@ const step = (n, text) => console.log(`\n[${n}/3] ${text}`);
 const configRes = await fetch(`${API_URL}/config/chain`);
 if (!configRes.ok) throw new Error(`Could not read chain configuration: HTTP ${configRes.status}`);
 const chain = await configRes.json();
+if (process.env.CT_PROFILE && chain.profile !== process.env.CT_PROFILE) throw new Error("API profile does not match this chain process.");
 if (!["database", "midnight"].includes(chain.winner_source)) throw new Error("Invalid chain configuration");
 const useMidnight = chain.winner_source === "midnight";
 const tender = await fetchTender(id);
@@ -54,7 +55,7 @@ if (biddingEnd - Date.now() / 1000 < 10 * 60) {
 console.log(`Tender ${id}: "${tender.title}", ${ada(tender.budget_lovelace)} ADA, mode: ${useMidnight ? "Midnight" : "database"}`);
 
 // Durable local journal. Keep this directory during upgrades. Do not share or delete it while a lock is unresolved.
-const dir = ".cleantender-open";
+const dir = process.env.CT_PROFILE === "production" ? join(process.env.WALLET_DIR || (()=>{throw new Error("Separate WALLET_DIR required")})(), ".cleantender-open") : ".cleantender-open";
 mkdirSync(dir, { recursive: true });
 const path = join(dir, `${id}.json`);
 const terms = JSON.stringify([2, API_URL, useMidnight, tender.budget_lovelace, biddingEnd, revealEnd, tender.buyer_key_hash, tender.auditor_key_hash, tender.milestones.map(m => [m.position, m.amount_lovelace])]);

@@ -42,10 +42,9 @@ def list_events(
         ):
             continue
         item = ChainEventOut.model_validate(event)
-        if who.role != "admin":
-            item.payload = {key: value for key, value in item.payload.items()
+        item.payload = {key: value for key, value in item.payload.items()
                             if key in {"budget_lovelace", "winning_bid", "effective_plan", "original_plan",
                                        "budget_surplus", "position", "amount_lovelace", "placeholder_escrow",
-                                       "placeholder_contract", "verified_by"}}
+                                       "placeholder_contract", "verified_by", "simulated"}}
         result.append(item)
     return result

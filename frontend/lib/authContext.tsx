@@ -17,7 +17,7 @@ type AuthContextType = {
   user: User | null;
   token: string | null;
   isLoading: boolean;
-  login: (email: string, password: string) => Promise<User>;
+  login: (email: string, password: string, demo?: boolean) => Promise<User>;
   register: (data: {
     email: string;
     password: string;
@@ -55,12 +55,15 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
 
   useEffect(()=>{const restored=(event:PageTransitionEvent)=>{if(event.persisted)window.location.reload();};window.addEventListener("pageshow",restored);return()=>window.removeEventListener("pageshow",restored);},[]);
 
-  async function login(email: string, password: string): Promise<User> {
+  // Revalidate when returning to a tab and periodically; revoked sessions cannot keep a stale workspace.
+  useEffect(()=>{if(!token)return;let alive=true;let running=false;const version=generation.current;async function check(){if(running||!alive)return;running=true;try{const res=await fetch(`${API_URL}/auth/me`,{headers:{Authorization:`Bearer ${token}`},cache:"no-store",signal:AbortSignal.timeout(10000)});if(!alive||version!==generation.current)return;if(res.status===401||res.status===403){generation.current++;for(const key of ["cleantender_token","cleantender_user","cleantender_wallet"])sessionStorage.removeItem(key);setUser(null);setToken(null);window.location.replace("/login");return;}if(res.ok){const next=await res.json() as User;if(alive&&version===generation.current){setUser(next);sessionStorage.setItem("cleantender_user",JSON.stringify(next));}}}catch{/* A transient offline state is not a revocation. */}finally{running=false;}}const timer=setInterval(check,20000);window.addEventListener("focus",check);return()=>{alive=false;clearInterval(timer);window.removeEventListener("focus",check);};},[token]);
+
+  async function login(email: string, password: string, demo=false): Promise<User> {
     const version=++generation.current;
-    const res = await fetch(`${API_URL}/auth/login`, {
+    const res = await fetch(`${API_URL}/auth/${demo?"demo-login":"login"}`, {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ email, password }),
+      body: JSON.stringify(demo?{email}:{email,password}),
     });
 
     if (!res.ok) {
@@ -118,6 +121,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   }
 
   function logout() {
+    const oldToken=sessionStorage.getItem("cleantender_token");
     generation.current++;
     sessionStorage.removeItem("cleantender_wallet");
     setToken(null);
@@ -125,7 +129,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     sessionStorage.removeItem("cleantender_token");
     sessionStorage.removeItem("cleantender_user");
     // Discard the Next.js client cache and any in-flight private UI state.
-    window.location.replace("/login");
+    if(oldToken)void fetch(`${API_URL}/auth/logout-all`,{method:"POST",headers:{Authorization:`Bearer ${oldToken}`},signal:AbortSignal.timeout(4000)}).catch(()=>undefined).finally(()=>window.location.replace("/login"));else window.location.replace("/login");
   }
 
   return (

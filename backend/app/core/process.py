@@ -52,6 +52,9 @@ def build_argv(
 
 
 def run_command(argv: list[str], timeout: float, cwd: str | None = None) -> CommandResult:
+    from app.core.config import settings
+    if settings.profile == "test":
+        raise CommandFailedToStart("External chain commands are disabled in the test profile")
     logger.info("running command %s", argv[0] if argv else "?")  # executable only, never args
     try:
         proc = subprocess.run(  # noqa: S603  (argument list, shell=False)

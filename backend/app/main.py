@@ -7,15 +7,23 @@ from sqlalchemy import text
 from starlette.responses import Response
 
 from app.core.config import settings
+from app.core.profiles import bind_database
 from app.core.errors import AppError, register_exception_handlers
 from app.db.session import engine
 from app.services.readiness import missing_schema
-from app.routers import admin, auth, bids, documents, events, milestones, tenders
+from app.routers import admin, auth, bids, documents, events, milestones, tenders, accounts, contracts, nexus, apex
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("app.access")
 
-app = FastAPI(title="CleanTender API", version="0.2.0")
+from contextlib import asynccontextmanager
+
+@asynccontextmanager
+async def lifespan(app):
+    bind_database(engine)
+    yield
+
+app = FastAPI(title="CleanTender API", version="0.3.0", lifespan=lifespan)
 register_exception_handlers(app)
 
 app.add_middleware(
@@ -30,6 +38,8 @@ app.add_middleware(
 async def access_log(request: Request, call_next):  # noqa: ANN001, ANN201
     start = time.perf_counter()
     response: Response = await call_next(request)
+    if request.headers.get("authorization") or request.url.path.startswith(("/auth", "/admin", "/my", "/contracts", "/internal", "/config")):
+        response.headers["Cache-Control"] = "no-store"
     # Method, path and status only: never headers, query strings or bodies.
     logger.info(
         "%s %s -> %s (%.0f ms)",
@@ -50,6 +60,7 @@ def health() -> dict[str, str]:
 def chain_config() -> dict[str, object]:
     """Tells the frontend where sealed bids live, so it shows the right forms."""
     return {
+        "profile": settings.profile,
         "winner_source": "midnight" if settings.midnight_mode else "database",
         "escrow_wallet_mode": "platform_managed_testnet",
         "placeholders_allowed": settings.placeholders_allowed,
@@ -77,5 +88,5 @@ def ready() -> dict[str, str]:
     return {"status": "ready"}
 
 
-for module in (auth, tenders, milestones, documents, bids, events, admin):
+for module in (auth, tenders, milestones, documents, bids, events, admin, accounts, contracts, nexus, apex):
     app.include_router(module.router)

@@ -7,6 +7,14 @@ from app.db.session import engine, SessionLocal
 from app.models.user import User
 from app.services.readiness import missing_schema
 
+from app.core.profiles import bind_database
+bind_database(engine)
+if settings.profile == 'test':
+    with engine.connect() as conn:
+        conn.execute(text('SELECT 1'))
+        if missing_schema(conn): raise SystemExit('Run apply_migrations.py first.')
+    print('Isolated test database ready. External chain commands and automatic settlement disabled.')
+    raise SystemExit(0)
 errors=[]
 root=Path(__file__).resolve().parent.parent
 if not settings.midnight_mode: errors.append('WINNER_SOURCE must be midnight for the dual-chain testnet workflow.')
@@ -26,9 +34,10 @@ if not work.is_absolute() or work.resolve() != (root/'blockchain'/'scripts').res
 if not (work/'open-tender.mjs').exists(): errors.append('RELAYER_WORKDIR must point to this release\'s blockchain/scripts folder.')
 else:
     wallets=[]
+    wallet_root=Path(settings.wallet_dir) if settings.wallet_dir else work
     for file in ['wallet.json','auditor.json']:
         try:
-            value=json.loads((work/file).read_text(encoding='utf8'))
+            value=json.loads((wallet_root/file).read_text(encoding='utf8'))
             if not isinstance(value,list) or len(value) not in [12,15,18,21,24] or not all(isinstance(x,str) and x.strip() for x in value): raise ValueError()
             wallets.append(value)
         except (OSError,ValueError): errors.append(f'Create a fresh testnet {file} locally; never upload it.')

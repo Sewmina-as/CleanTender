@@ -13,6 +13,7 @@ from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.models.milestone import Milestone
 from app.models.tender import Tender
+from app.schemas.common import to_utc
 from app.schemas.tender import MilestoneIn, TenderCreate, TenderPatch
 from app.services.chain_events import record_event
 
@@ -118,6 +119,9 @@ def create_tender(db: Session, data: TenderCreate, creator_id: int | None = None
 
     # With real chains the buyer must deploy first, so the tender starts as a draft.
     if data.auto_publish and settings.placeholders_allowed:
+        if settings.profile == "test":
+            from app.services.simulation import prepare
+            prepare(db, tender)
         _open(db, tender, None, None)
 
     if data.auto_publish and not settings.placeholders_allowed:
@@ -140,9 +144,9 @@ def update_draft(db: Session, tender_id: int, patch: TenderPatch) -> Tender:
     values = patch.model_dump(exclude_unset=True, exclude={"milestones"})
     for key, value in values.items():
         setattr(tender, key, value)
-    if tender.bidding_end <= utcnow():
+    if to_utc(tender.bidding_end) <= utcnow():
         raise _bad("bidding_end must be in the future")
-    if tender.reveal_end <= tender.bidding_end:
+    if to_utc(tender.reveal_end) <= to_utc(tender.bidding_end):
         raise _bad("reveal_end must be after bidding_end")
     if patch.milestones is not None:
         plan_amounts = [m.amount_lovelace for m in patch.milestones]
@@ -166,12 +170,18 @@ def publish(
 ) -> Tender:
     tender = get_tender(db, tender_id, lock=True)
     ensure_transition(tender, "open")  # draft -> open only
-    if tender.bidding_end <= utcnow():
+    if to_utc(tender.bidding_end) <= utcnow():
         raise _bad("Bidding deadline has passed; do not publish this tender")
     amounts = [m.amount_lovelace for m in tender.milestones]
     if not amounts or sum(amounts) != tender.budget_lovelace:
         raise _bad("milestone amounts must add up to the tender budget before publishing")
-    if escrow_version == 2:
+    if settings.profile == "test":
+        from app.services.simulation import prepare
+        if escrow_tx or midnight_contract:
+            raise _bad("Test profile only accepts simulated references.")
+        prepare(db,tender)
+        escrow_version = 2
+    elif escrow_version == 2:
         from app.services import auditor_assignment
         # An external/manual publication must not silently choose a new auditor for an existing lock.
         auditor_assignment.assign(db, tender, legacy=tender.assigned_auditor_id is None)
@@ -215,7 +225,7 @@ def advance_open_tenders(db: Session, now: datetime | None = None) -> list[int]:
     for tender_id in ids:
         try:
             tender = get_tender(db, tender_id, lock=True)
-            if tender.status == "open" and tender.bidding_end <= now:
+            if tender.status == "open" and to_utc(tender.bidding_end) <= now:
                 transition(tender, "reveal")
                 db.commit()
                 moved.append(tender_id)
@@ -265,7 +275,7 @@ def approve_milestone(db: Session, tender_id: int, position: int) -> Milestone:
 
 
 def mark_milestone_released(
-    db: Session, tender_id: int, position: int, release_tx: str
+    db: Session, tender_id: int, position: int, release_tx: str | None, *, simulated: bool = False
 ) -> Milestone:
     tender = get_tender(db, tender_id, lock=True)
     milestone = _get_milestone(tender, position)
@@ -286,10 +296,10 @@ def mark_milestone_released(
     record_event(
         db,
         chain="cardano",
-        event_type="milestone_released",
+        event_type="simulated_milestone_released" if simulated else "milestone_released",
         tender_id=tender.id,
         tx_hash=release_tx,
-        payload={"position": position, "amount_lovelace": milestone.amount_lovelace},
+        payload={"position": position, "amount_lovelace": milestone.amount_lovelace, "simulated": simulated},
     )
     complete_if_all_released(db, tender)
     db.commit()

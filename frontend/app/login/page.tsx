@@ -7,31 +7,7 @@ import SiteHeader from "../components/SiteHeader";
 import { useAuth } from "@/lib/authContext";
 import { request } from "@/lib/api";
 
-const DEMO_LOGINS = [
-  {
-    role: "buyer",
-    label: "Buyer (Ministry of Health)",
-    icon: "🏛",
-    email: "buyer@health.gov",
-    sub: "Tender Issuer & Escrow Depositor",
-  },
-  {
-    role: "vendor",
-    label: "Vendor (Apex Engineering)",
-    icon: "💼",
-    email: "vendor@apex.io",
-    sub: "Midnight ZK Bidding & Contractor",
-  },
-  { role: "vendor", label: "Vendor B (Second supplier)", icon: "💼", email: "vendor2@example.test", sub: "Competing confidential bid" },
-  { role: "admin", label: "Administrator (Horosyx)", icon: "⚙", email: "admin@example.test", sub: "Local demo operations" },
-  {
-    role: "auditor",
-    label: "Auditor (National Audit Office)",
-    icon: "🔍",
-    email: "auditor@transparency.org",
-    sub: "Public Assurance & Audit Trail",
-  },
-];
+type DemoProfile={role:string;label:string;email:string;sub:string};
 
 export default function LoginPage() {
   const router = useRouter();
@@ -40,20 +16,21 @@ export default function LoginPage() {
   const [password, setPassword] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [demoEnabled, setDemoEnabled] = useState(false);
+  const [demoProfiles,setDemoProfiles]=useState<DemoProfile[]>([]);
+  const [showPassword,setShowPassword]=useState(false);
   useEffect(() => {
     let active = true;
     request<{ demo_accounts_enabled: boolean }>("/config/chain")
-      .then(config => { if (active) setDemoEnabled(config.demo_accounts_enabled); })
+      .then(async config => { if(config.demo_accounts_enabled){const profiles=await request<DemoProfile[]>("/auth/demo-profiles");if(active)setDemoProfiles(profiles);} })
       .catch(() => { /* Normal sign-in still available if configuration cannot be read. */ });
     return () => { active = false; };
   }, []);
 
-  async function handleLogin(targetEmail: string, targetPass: string) {
+  async function handleLogin(targetEmail: string, targetPass: string, demo=false) {
     setError("");
     setLoading(true);
     try {
-      const user = await login(targetEmail, targetPass);
+      const user = await login(targetEmail, targetPass, demo);
       router.replace(`/dashboard/${user.role}`);
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to sign in.");
@@ -82,20 +59,21 @@ export default function LoginPage() {
             type="email" autoComplete="email"
             value={email}
             onChange={(e) => setEmail(e.target.value)}
-            placeholder="e.g. buyer@health.gov"
+            placeholder="you@organization.example"
           />
         </label>
 
         <label className="field">
           Password
           <input
-            type="password" autoComplete="current-password"
+            type={showPassword?"text":"password"} autoComplete="current-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="••••••••"
           />
         </label>
 
+        <button type="button" className="dash-secondary password-toggle" onClick={()=>setShowPassword(v=>!v)}>{showPassword?"Hide password":"Show password"}</button>
         {error && <p role="alert" className="err">{error}</p>}
 
         <button
@@ -108,7 +86,7 @@ export default function LoginPage() {
         </button>
       </form>
 
-      <p className="auth-bottom">New supplier? <Link href="/register" className="dash-link">Create vendor account</Link></p></section><aside className="auth-side"><div className="auth-side-top"><span className="dash-kicker">CLEAN TENDER / TESTNET</span><h2>One account. One clear workspace.</h2><p>Buyers manage procurement, vendors compete, auditors review payments, and administrators operate the platform.</p></div>{demoEnabled&&<div className="demo-list"><h3>Explore demo profiles</h3>{error&&<p className="err" role="alert">{error}</p>}<p>Local demonstration only. Each profile opens its own workspace.</p>{DEMO_LOGINS.map(demo=><button type="button" className="demo-profile" key={demo.email} disabled={loading} onClick={()=>handleLogin(demo.email,"CleanTender2026!")}><span className={`account-avatar role-${demo.role}`}>{demo.role.slice(0,1).toUpperCase()}</span><span><b>{demo.label}</b><small>{demo.sub}</small></span><strong>Sign in →</strong></button>)}</div>}<Link className="auth-guide" href="/guide">Understand how CleanTender works →</Link></aside></div>
+      <p className="auth-bottom">Forgot your password? Contact your authorized platform administrator for a reset. <Link href="/help" className="dash-link">Account help</Link></p><p className="auth-bottom">New supplier? <Link href="/register" className="dash-link">Create vendor account</Link></p></section><aside className="auth-side"><div className="auth-side-top"><span className="dash-kicker">CLEAN TENDER / TESTNET</span><h2>One account. One clear workspace.</h2><p>Buyers manage procurement, vendors compete, and independent reviewers verify eligible payments.</p></div>{demoProfiles.length>0&&<details className="demo-list" open><summary>Explore local demo profiles</summary>{error&&<p className="err" role="alert">{error}</p>}<p>Local demonstration only. Each profile opens its own workspace.</p>{demoProfiles.map(demo=><button type="button" className="demo-profile" key={demo.email} disabled={loading} onClick={()=>handleLogin(demo.email,"",true)}><span className={`account-avatar role-${demo.role}`}>{demo.role.slice(0,1).toUpperCase()}</span><span><b>{demo.label}</b><small>{demo.sub}</small></span><strong>Sign in →</strong></button>)}</details>}<Link className="auth-guide" href="/guide">Understand how CleanTender works →</Link></aside></div>
     </main>
     </>
   );

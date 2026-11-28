@@ -15,6 +15,7 @@ export default function RegisterPage() {
   const [fullName, setFullName] = useState("");
   const [email, setEmail] = useState("");
   const [password, setPassword] = useState("");
+  const [showPassword,setShowPassword]=useState(false);
   const role: UserRole = "vendor";
   const [organization, setOrganization] = useState("");
   const [walletAddress, setWalletAddress] = useState(address || "");
@@ -91,7 +92,7 @@ export default function RegisterPage() {
         <label className="field">
           Password
           <input
-            type="password" autoComplete="new-password"
+            type={showPassword?"text":"password"} autoComplete="new-password"
             value={password}
             onChange={(e) => setPassword(e.target.value)}
             placeholder="At least 12 characters"
@@ -108,7 +109,7 @@ export default function RegisterPage() {
           />
         </label>
 
-        {error && <p role="alert" className="err">{error}</p>}
+        <button type="button" className="dash-secondary password-toggle" onClick={()=>setShowPassword(v=>!v)}>{showPassword?"Hide password":"Show password"}</button><p className="muted" aria-live="polite">{password.length>=12?"Minimum password length met.":"Use at least 12 characters; a unique passphrase is recommended."}</p>{error && <p role="alert" className="err">{error}</p>}
 
         <button
           className="btn"

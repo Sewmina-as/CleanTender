@@ -39,6 +39,8 @@ class UserOut(BaseModel):
     role: str
     organization: str | None = None
     wallet_address: str | None = None
+    is_active: bool = True
+    last_login_at: datetime | None = None
     created_at: datetime
 
 

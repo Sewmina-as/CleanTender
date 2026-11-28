@@ -152,6 +152,14 @@ def step_midnight_jobs(db: Session) -> None:
     midnight_jobs.step(db)
 
 
+def step_notifications(db: Session) -> None:
+    from app.routers.nexus import collect
+    from app.models.user import User
+    from app.core.security import Principal
+    for user in db.scalars(select(User).where(User.is_active.is_(True))).all():
+        collect(db, Principal(role=user.role,user_id=user.id))
+
+
 STEPS = (
     step_midnight_jobs,
     step_auto_open,
@@ -162,13 +170,19 @@ STEPS = (
     step_create_jobs,
     step_run_jobs,
     step_sync_milestones,
+    step_notifications,
 )
+
+
+def step_simulate_awards(db):
+    from app.services.simulation import award_due
+    award_due(db)
 
 
 def run_once() -> int:
     """One pass of every step. Each step has its own session, so one failure cannot block the rest."""
     failed = 0
-    for step in STEPS:
+    for step in ((step_open_to_reveal, step_simulate_awards, step_notifications) if settings.profile == "test" else STEPS):
         with SessionLocal() as db:
             try:
                 step(db)
@@ -180,6 +194,8 @@ def run_once() -> int:
 
 
 def main() -> None:
+    from app.core.profiles import bind_database
+    bind_database(engine)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
     log.info(
         "worker started (every %s seconds, winner source: %s)",

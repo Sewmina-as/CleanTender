@@ -41,6 +41,7 @@ class Tender(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(Text, default="")
+    qualification_requirements: Mapped[str] = mapped_column(Text, default="", server_default="")
     category: Mapped[str] = mapped_column(String(80), default="general")
     budget_lovelace: Mapped[int] = mapped_column(BigInteger)
     bidding_end: Mapped[datetime] = mapped_column(DateTime(timezone=True))
@@ -50,6 +51,8 @@ class Tender(Base):
     escrow_version: Mapped[int] = mapped_column(default=1, server_default="1")
     escrow_tx: Mapped[str | None] = mapped_column(String(64), nullable=True)
     midnight_contract: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    winner_bidder_key: Mapped[str | None] = mapped_column(String(64), nullable=True)
+    winning_vendor_id: Mapped[int | None] = mapped_column(nullable=True, index=True)
     winner_payout_key: Mapped[str | None] = mapped_column(String(56), nullable=True)
     winning_bid: Mapped[int | None] = mapped_column(BigInteger, nullable=True)
     created_at: Mapped[datetime] = mapped_column(

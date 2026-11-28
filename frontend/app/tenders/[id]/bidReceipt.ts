@@ -191,3 +191,20 @@ export type MidnightStatus = {
   bid: { state: string; error: string | null };
   reveal: { state: string; error: string | null };
 };
+
+export function listReceiptIds(): number[] {
+  try {const user=JSON.parse(sessionStorage.getItem("cleantender_user")||"null");if(user?.role!=="vendor")return [];const prefix=`cleantender:bid-receipt:user:${user.id}:`;return Object.keys(localStorage).filter(k=>k.startsWith(prefix)).map(k=>Number(k.slice(prefix.length))).filter(id=>Number.isSafeInteger(id)&&id>0&&!!loadReceipt(id));}catch{return [];}
+}
+
+// Verify imported receipts locally; never upload the secret for validation.
+export async function importReceipt(text:string):Promise<BidReceipt>{
+ const parsed=JSON.parse(text) as BidReceipt;
+ if(!Number.isSafeInteger(parsed?.tenderId)||parsed.tenderId<1)throw new Error("Invalid tender number in receipt.");
+ const r=parseReceipt(text,parsed.tenderId);
+ if(!r||r.version!==3||!r.payoutKey||!/^[0-9a-f]{56}$/i.test(r.payoutKey)||!Number.isSafeInteger(r.amountLovelace)||r.amountLovelace<=0||adaToLovelace(r.amountAda)!==r.amountLovelace)throw new Error("Use an original version 3 receipt with a valid payout and amount.");
+ const key=await midnightBidderKey(r.secret);const commitment=await midnightCommitment(r.tenderId,r.secret,r.amountLovelace,r.payoutKey);
+ if(key!==r.bidderKey||commitment!==r.commitment)throw new Error("Receipt contents do not match its sealed commitment.");
+ const previous=loadReceipt(r.tenderId);if(previous&&previous.commitment!==r.commitment)throw new Error("A different receipt already exists for this tender. Keep both downloaded backups; do not overwrite it.");
+ if(!saveReceipt(r))throw new Error("Browser storage unavailable. Keep your downloaded receipt.");
+ return r;
+}

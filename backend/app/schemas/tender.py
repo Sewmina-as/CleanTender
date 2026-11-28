@@ -19,6 +19,7 @@ class TenderCreate(BaseModel):
 
     title: Title
     description: str = Field(default="", max_length=20000)
+    qualification_requirements: str = Field(default="", max_length=12000)
     category: Category = "general"
     budget_lovelace: int = Field(gt=0, le=MAX_LOVELACE)
     bidding_end: UtcDatetime
@@ -45,6 +46,7 @@ class TenderPatch(BaseModel):
 
     title: Title | None = None
     description: str | None = Field(default=None, max_length=20000)
+    qualification_requirements: str | None = Field(default=None, max_length=12000)
     category: Category | None = None
     budget_lovelace: int | None = Field(default=None, gt=0, le=MAX_LOVELACE)
     bidding_end: UtcDatetime | None = None
@@ -58,6 +60,7 @@ class TenderPatch(BaseModel):
         for name in (
             "title",
             "description",
+            "qualification_requirements",
             "category",
             "budget_lovelace",
             "bidding_end",
@@ -83,6 +86,8 @@ class MilestoneOut(BaseModel):
     position: int
     amount_lovelace: int
     status: str
+    review_note: str | None = None
+    review_requested_at: datetime | None = None
     auditor_approved_at: datetime | None
     approved_at: datetime | None
     release_tx: str | None
@@ -95,6 +100,7 @@ class TenderOut(BaseModel):
     id: int
     title: str
     description: str
+    qualification_requirements: str = ""
     category: str
     budget_lovelace: int
     bidding_end: datetime

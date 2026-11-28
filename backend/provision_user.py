@@ -2,7 +2,9 @@
 import argparse
 from getpass import getpass
 from sqlalchemy import select
-from app.db.session import SessionLocal
+from app.db.session import SessionLocal, engine
+from app.core.profiles import bind_database
+bind_database(engine)
 from app.models.user import User
 from app.core.security import hash_password
 

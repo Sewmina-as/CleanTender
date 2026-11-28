@@ -17,3 +17,10 @@
 **/.runtime/
 **/*.tsbuildinfo
 **/winner.json
+
+**/.next-test/
+**/.next-production/
+**/storage-test/
+**/storage-production/
+!backend/.env.test.example
+!backend/.env.production.example

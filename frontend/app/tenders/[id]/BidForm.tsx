@@ -27,6 +27,7 @@ import {
 export default function BidForm({
   tenderId,
   midnight = false,
+  simulated = false,
   biddingEnd,
   cutoffMinutes = 10,
   minimumBid = 1,
@@ -34,6 +35,7 @@ export default function BidForm({
 }: {
   tenderId: number;
   midnight?: boolean;
+  simulated?: boolean;
   biddingEnd?: string;
   cutoffMinutes?: number;
   minimumBid?: number;
@@ -136,7 +138,7 @@ export default function BidForm({
       <p className="muted sm" style={{ maxWidth: 640, marginTop: 8 }}>
         Your price is sealed in this browser with a random secret. Only an anonymous key and a commitment
         are sent. After bidding closes you reveal the price with the same secret, and it is checked against
-        the commitment.
+        the commitment. Your account association is restricted and used to identify the verified winning supplier after award. The database operator can access this mapping.
       </p>
 
       {user && user.role === "vendor" && (
@@ -153,7 +155,7 @@ export default function BidForm({
           ) : (
             <>
               <a className="link" href="/login">Sign in</a> or <a className="link" href="/register">register</a> as a
-              vendor to place a bid. Your bid stays anonymous: the account is not linked to it.
+              vendor to place a bid. Your price is sealed and your identity is hidden from other participants before award. The platform records a restricted account association to identify the verified winner.
             </>
           )}
         </div>
@@ -218,7 +220,8 @@ export default function BidForm({
           {
             <div className="field">
               <div style={{ display: "flex", justifyContent: "space-between", gap: 12 }}>
-                <label htmlFor="bid-payout-key">Cardano payment key hash to be paid to (56 hex)</label>
+                <label htmlFor="bid-payout-key">{simulated?"Simulated payout key (56 hex)":"Cardano payment key hash to be paid to (56 hex)"}</label>
+                {simulated&&<button className="dash-secondary" type="button" onClick={()=>setPayoutKey(randomSecret().slice(0,56))}>Generate test key</button>}
                 {isConnected && walletKey ? (
                   <button type="button" className="btn-plain" onClick={() => setPayoutKey(walletKey)}>Use my wallet</button>
                 ) : (

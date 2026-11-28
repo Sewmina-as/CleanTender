@@ -1,7 +1,8 @@
 from typing import Annotated
+from datetime import UTC, datetime
 
 from fastapi import APIRouter, Depends, Query
-from sqlalchemy import select
+from sqlalchemy import select, or_, and_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -31,6 +32,8 @@ def _owned(db: Session, tender_id: int, who: Principal) -> None:
 
 @router.post("", response_model=TenderDetail, status_code=201)
 def create_tender(data: TenderCreate, db: DbSession, who: Buyer) -> Tender:
+    if who.role != "buyer" or who.user_id is None:
+        raise AppError(403,"buyer_required","Only a signed-in buyer can create a tender.")
     return lifecycle.create_tender(db, data, creator_id=who.user_id)
 
 
@@ -43,9 +46,13 @@ def list_tenders(
     ),
     category: str | None = Query(default=None, max_length=80),
     creator_id: int | None = Query(default=None, ge=1, description="Only tenders made by this buyer"),
+    assigned_auditor_id: int | None = Query(default=None, ge=1),
     include_drafts: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
+    q: str | None = Query(default=None, max_length=160),
+    phase: str | None = Query(default=None, pattern="^(draft|open|reveal|waiting|awarded|completed|cancelled)$"),
+    sort: str = Query(default="recent", pattern="^(recent|deadline|budget)$"),
 ) -> list[Tender]:
     stmt = select(Tender)
     if creator_id is not None:
@@ -55,11 +62,41 @@ def list_tenders(
         stmt = stmt.where(Tender.status != "draft")
     if creator_id is not None and not (who.role == "admin" or (who.role == "buyer" and who.user_id == creator_id)):
         stmt = stmt.where(Tender.status != "draft")
+    if assigned_auditor_id is not None:
+        if who.role != "admin" and not (who.role == "auditor" and who.user_id == assigned_auditor_id):
+            raise AppError(403,"forbidden","Only your own audit assignments are available.")
+        assigned = Tender.assigned_auditor_id == assigned_auditor_id
+        if settings.auditor_user_id == assigned_auditor_id:
+            assigned = or_(assigned,and_(Tender.assigned_auditor_id.is_(None),Tender.escrow_version == 2))
+        stmt = stmt.where(assigned)
     if status:
         stmt = stmt.where(Tender.status == status)
     if category:
         stmt = stmt.where(Tender.category == category)
-    stmt = stmt.order_by(Tender.created_at.desc(), Tender.id.desc()).limit(limit).offset(offset)
+    if q and q.strip():
+        term = q.strip().lower()
+        from sqlalchemy import func
+        stmt = stmt.where(or_(func.lower(Tender.title).contains(term, autoescape=True),
+                              func.lower(Tender.description).contains(term, autoescape=True),
+                              func.lower(Tender.category).contains(term, autoescape=True)))
+    if phase:
+        now = datetime.now(UTC)
+        live = Tender.status.in_(("open", "reveal"))
+        if phase == "open":
+            stmt = stmt.where(Tender.status == "open", Tender.bidding_end > now, Tender.reveal_end > now)
+        elif phase == "reveal":
+            stmt = stmt.where(live, Tender.reveal_end > now, or_(Tender.status == "reveal", Tender.bidding_end <= now))
+        elif phase == "waiting":
+            stmt = stmt.where(live, Tender.reveal_end <= now)
+        else:
+            stmt = stmt.where(Tender.status == phase)
+    if sort == "deadline":
+        stmt = stmt.order_by(Tender.bidding_end.asc(), Tender.id.desc())
+    elif sort == "budget":
+        stmt = stmt.order_by(Tender.budget_lovelace.desc(), Tender.id.desc())
+    else:
+        stmt = stmt.order_by(Tender.created_at.desc(), Tender.id.desc())
+    stmt = stmt.limit(limit).offset(offset)
     return list(db.scalars(stmt).all())
 
 
@@ -120,6 +157,7 @@ def tender_actions(tender_id: int, db: DbSession, who: Viewer) -> dict[str, obje
     """What the tender page needs for its Cardano buttons, and their progress."""
     tender = lifecycle.get_tender(db, tender_id)
     ensure_can_view(who, tender)
+    from app.services.simulation import is_simulated
     return {
         "can_audit": who.role == "auditor" and auditor_assignment.can_audit(tender, who.user_id),
         "escrow_locked": chain_actions.escrow_is_real(db, tender),
@@ -127,6 +165,7 @@ def tender_actions(tender_id: int, db: DbSession, who: Viewer) -> dict[str, obje
         "revealed_bids": chain_actions.revealed_count(db, tender_id),
         "refund_enabled": chain_actions.enabled("refund"),
         "release_enabled": chain_actions.enabled("release"),
+        "simulated_payment": settings.profile == "test" and is_simulated(db,tender),
         "payment_plan_mismatch": tender.status == "awarded" and settlement.payment_mismatch(tender),
         "refund": _action(chain_actions.state_of(db, tender, "refund")),
         "release": _action(chain_actions.state_of(db, tender, "release")),
@@ -144,4 +183,7 @@ def refund_tender(tender_id: int, db: DbSession, who: Buyer) -> dict[str, object
 def pay_milestone(tender_id: int, position: int, db: DbSession, who: Buyer) -> dict[str, object]:
     """Pay an approved milestone from the escrow to the winner on Cardano."""
     _owned(db, tender_id, who)
-    return _action(chain_actions.request_release(db, lifecycle.get_tender(db, tender_id, lock=True), position))
+    tender = lifecycle.get_tender(db, tender_id, lock=True)
+    if tender.escrow_version == 2 and (who.role != "buyer" or who.user_id != tender.creator_id):
+        raise AppError(403,"buyer_required","Only the tender buyer can initiate a V2 payment.")
+    return _action(chain_actions.request_release(db, tender, position))

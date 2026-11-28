@@ -5,7 +5,7 @@ import { useRouter } from "next/navigation";
 import { API_URL } from "@/lib/api";
 import { useWallet } from "@/lib/walletContext";
 import {
-  adaToLovelace, loadReceipt, parseReceipt, paymentKeyHash, postJson, type BidReceipt, type MidnightStatus,
+  adaToLovelace, loadReceipt, parseReceipt, importReceipt, paymentKeyHash, postJson, type BidReceipt, type MidnightStatus,
 } from "./bidReceipt";
 
 type Mode = "receipt" | "legacy";
@@ -43,9 +43,7 @@ export default function RevealForm({
     setError("");
     const file = e.target.files?.[0];
     if (!file) return;
-    const r = parseReceipt(await file.text(), tenderId);
-    if (!r) return setError("That file is not a bid receipt for this tender.");
-    setReceipt(r);
+    try {const text=await file.text();const r=parseReceipt(text,tenderId);if(!r)throw new Error("That file is not a bid receipt for this tender.");setReceipt(r.version===3?await importReceipt(text):r);}catch(err){setError(err instanceof Error?err.message:"Invalid receipt");}
   }
 
   // Midnight mode: follow the reveal until Midnight has verified it.

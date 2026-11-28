@@ -12,7 +12,7 @@ from app.core.config import settings
 from app.db.session import Base
 import app.models  # register every expected table
 
-STATE = Path(__file__).resolve().parents[2] / '.runtime' / 'worker.json'
+STATE = Path(__file__).resolve().parents[2] / '.runtime' / (f'worker-{settings.profile}.json' if settings.profile != 'legacy' else 'worker.json')
 
 
 def missing_schema(connection):

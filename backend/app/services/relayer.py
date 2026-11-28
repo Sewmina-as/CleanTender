@@ -269,6 +269,7 @@ def read_winner_from_db(db: Session, tender_id: int, contract: str) -> midnight.
             "hasWinner": True,
             "lowestBid": str(best.revealed_amount),
             "winnerPayout": best.payout_key,
+            "winnerKey": best.bidder_key if re.fullmatch(r"[0-9a-fA-F]{64}", best.bidder_key) else None,
         }
     )
 
@@ -435,6 +436,11 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
             effective_plan = settlement.settlement_plan(original_plan, bid)
             for m, amount in zip(tender.milestones, effective_plan):
                 m.amount_lovelace = amount
+        tender.winner_bidder_key = info.winner_key.lower() if info.winner_key else None
+        from app.services.contracts import resolve_winner
+        # For Midnight mode require the actual final ledger row to match the reported winner.
+        matching = any(r.bidder_key.lower() == tender.winner_bidder_key and r.revealed_amount == str(bid) for r in info.bids)
+        tender.winning_vendor_id = resolve_winner(db, tender, bid) if (not settings.midnight_mode or matching) else None
         tender.winner_payout_key = payout
         tender.winning_bid = bid
         tender.awarded_tx = tx_hash

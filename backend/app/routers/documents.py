@@ -65,3 +65,21 @@ def download_document(document_id: int, db: DbSession, who: Annotated[Principal,
     if not path.is_file():
         raise NotFoundError("File")
     return FileResponse(path, media_type=doc.content_type, filename=doc.filename)
+
+
+@router.delete("/documents/{document_id}")
+def remove_draft_document(document_id: int, db: DbSession, who: Annotated[Principal, Depends(require_buyer)]) -> dict[str, str]:
+    doc = db.get(Document, document_id)
+    if doc is None:
+        raise NotFoundError("Document")
+    tender = lifecycle.get_tender(db, doc.tender_id, lock=True)
+    ensure_can_manage(who, tender.creator_id)
+    if tender.status != "draft" or auto_open.state_of(db,tender).state != "idle":
+        raise ConflictError("documents_frozen", "Published or opening documents cannot be removed.")
+    path = storage.resolve_path(doc.storage_path)
+    db.delete(doc)
+    db.commit()
+    # An unlink failure may leave an orphan file but never restore a public reference.
+    try: path.unlink(missing_ok=True)
+    except OSError: pass
+    return {"status":"removed"}

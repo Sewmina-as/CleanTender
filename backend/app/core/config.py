@@ -1,4 +1,5 @@
 from pydantic import field_validator
+from app.core.profiles import selected_profile, env_file, validate_profile
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -34,6 +35,7 @@ class Settings(BaseSettings):
     relayer_backoff_seconds: int = 30
 
     # Uploaded tender documents (used by app/services/storage.py)
+    wallet_dir: str = ""
     storage_dir: str = "./storage"
     max_upload_mb: int = 10
 
@@ -83,12 +85,16 @@ class Settings(BaseSettings):
     jwt_secret: str = ""
 
     @property
+    def profile(self) -> str:
+        return selected_profile() or ("demo" if self.is_development and self.enable_demo_accounts else "legacy")
+
+    @property
     def is_development(self) -> bool:
         return self.app_env.strip().lower() in ("development", "dev", "local")
 
     @property
     def demo_accounts_enabled(self) -> bool:
-        return self.is_development and self.enable_demo_accounts
+        return selected_profile() not in ("test", "production") and self.is_development and self.enable_demo_accounts
 
     @property
     def midnight_mode(self) -> bool:
@@ -96,7 +102,7 @@ class Settings(BaseSettings):
 
     @property
     def placeholders_allowed(self) -> bool:
-        return self.is_development and self.allow_placeholder_chain_refs and not self.midnight_mode
+        return selected_profile() != "production" and self.is_development and self.allow_placeholder_chain_refs and not self.midnight_mode
 
     @property
     def cors_origin_list(self) -> list[str]:
@@ -104,4 +110,6 @@ class Settings(BaseSettings):
         return [o.strip() for o in self.cors_origins.split(",") if o.strip()]
 
 
-settings = Settings()
+_profile = selected_profile()
+settings = Settings(_env_file=env_file(_profile)) if _profile else Settings()
+validate_profile(settings, _profile)

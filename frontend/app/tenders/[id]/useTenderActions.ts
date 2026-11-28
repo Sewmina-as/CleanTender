@@ -11,6 +11,7 @@ export type TenderActions = {
   revealed_bids: number;
   refund_enabled: boolean;
   release_enabled: boolean;
+  simulated_payment?: boolean;
   payment_plan_mismatch?: boolean;
   refund: ActionState;
   release: ActionState;

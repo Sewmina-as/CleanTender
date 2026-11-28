@@ -2,6 +2,12 @@ import type { ReactNode } from "react";
 
 // Small, dependency-free outline icon set; decorative icons never replace accessible labels.
 const paths: Record<string, ReactNode> = {
+  bookmark: <path d="M6 3h12v18l-6-4-6 4z"/>,
+  clarifications: <><path d="M4 4h16v12H9l-5 4z"/><path d="M8 8h8m-8 4h5"/></>,
+  contracts: <><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h4"/></>,
+  payments: <><rect x="3" y="6" width="18" height="13" rx="2"/><path d="M3 10h18m-14 5h4"/></>,
+  outcomes: <><path d="M8 3h8v5a4 4 0 0 1-8 0zM8 5H4v2a4 4 0 0 0 4 4m8-6h4v2a4 4 0 0 1-4 4m-4 1v7m-4 0h8"/></>,
+  notifications: <><path d="M18 8a6 6 0 0 0-12 0v6l-2 3h16l-2-3zM10 21h4"/></>,
   overview: <><rect x="3" y="3" width="7" height="7" rx="1.4"/><rect x="14" y="3" width="7" height="7" rx="1.4"/><rect x="3" y="14" width="7" height="7" rx="1.4"/><rect x="14" y="14" width="7" height="7" rx="1.4"/></>,
   tenders: <><rect x="4" y="3" width="16" height="18" rx="2"/><path d="M8 8h8M8 12h8M8 16h5"/></>,
   actions: <><path d="M9 3h6l1 3h4v15H4V6h4z"/><path d="m8 13 2 2 5-5"/></>,

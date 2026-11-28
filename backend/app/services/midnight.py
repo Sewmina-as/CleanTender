@@ -63,6 +63,7 @@ class WinnerInfo(BaseModel):
     reveal_closed: bool = Field(alias="revealClosed")
     has_winner: bool = Field(alias="hasWinner")
     lowest_bid: str | None = Field(default=None, alias="lowestBid")
+    winner_key: str | None = Field(default=None, alias="winnerKey", pattern=r"^[0-9a-fA-F]{64}$")
     winner_payout: str | None = Field(default=None, alias="winnerPayout")
     bids: list[MidnightBid] = Field(default_factory=list)
 

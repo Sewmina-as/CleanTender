@@ -24,6 +24,8 @@ export function provider() {
 
 /** A wallet from a JSON file holding the mnemonic word list (wallet.json, auditor.json…). */
 export function walletFrom(file, prov) {
+  if (process.env.WALLET_DIR) file = `${process.env.WALLET_DIR}/${file}`;
+  else if (process.env.CT_PROFILE === "production") throw new Error("Separate WALLET_DIR required for production.");
   if (!existsSync(file)) throw new Error(`${file} not found in ${process.cwd()}.`);
   return new MeshWallet({
     networkId: 0,

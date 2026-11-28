@@ -1,7 +1,10 @@
 from typing import Annotated
+from datetime import UTC, datetime
 
-from fastapi import APIRouter, Depends, status
+from fastapi import APIRouter, Depends, Request, status
+from pydantic import BaseModel, Field
 from sqlalchemy import select
+from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -48,7 +51,11 @@ def seed_demo_users_if_empty(db: Session) -> None:
 
 
 @router.post("/register", response_model=Token, status_code=status.HTTP_201_CREATED)
-def register(user_in: UserCreate, db: DbSession) -> Token:
+def register(user_in: UserCreate, db: DbSession, request: Request) -> Token:
+    from app.core.profiles import selected_profile
+    if selected_profile():
+        from app.services.login_limits import enforce
+        enforce(db,request.client.host if request.client else 'unknown', 'register:'+user_in.email)
     if user_in.role != "vendor":
         raise AppError(403, "forbidden", "Buyer and auditor accounts must be provisioned by an administrator")
     if user_in.email in DEMO_EMAILS:
@@ -66,26 +73,57 @@ def register(user_in: UserCreate, db: DbSession) -> Token:
         wallet_address=user_in.wallet_address.strip() if user_in.wallet_address else None,
     )
     db.add(user)
-    db.commit()
+    try:
+        db.commit()
+    except IntegrityError:
+        db.rollback()
+        raise ConflictError("email_exists", "A user with this email already exists") from None
     db.refresh(user)
 
-    token = create_access_token(user_id=user.id, role=user.role, email=user.email)
-    return Token(access_token=token, user=UserOut.model_validate(user))
+    user.last_login_at = datetime.now(UTC)
+    token = create_access_token(user_id=user.id, role=user.role, email=user.email, session_version=user.session_version)
+    db.flush()
+    result = Token(access_token=token, user=UserOut.model_validate(user))
+    db.commit()
+    return result
 
 
 @router.post("/login", response_model=Token)
-def login(login_in: UserLogin, db: DbSession) -> Token:
+def login(login_in: UserLogin, db: DbSession, request: Request) -> Token:
+    from app.core.profiles import selected_profile
+    if selected_profile():
+        from app.services.login_limits import enforce
+        enforce(db, request.client.host if request.client else 'unknown', login_in.email)
     if settings.demo_accounts_enabled:
         seed_demo_users_if_empty(db)
     elif login_in.email.strip().lower() in DEMO_EMAILS:
         raise AppError(403, "demo_disabled", "Demo accounts are disabled. Use an individually provisioned account.")
-    user = db.scalar(select(User).where(User.email == login_in.email.lower()))
-    if not user or not verify_password(login_in.password, user.password_hash):
+    user = db.scalar(select(User).where(User.email == login_in.email.strip().lower()).with_for_update())
+    if not user or not user.is_active or not verify_password(login_in.password, user.password_hash):
         raise AppError(401, "invalid_credentials", "Invalid email or password")
 
-    token = create_access_token(user_id=user.id, role=user.role, email=user.email)
-    return Token(access_token=token, user=UserOut.model_validate(user))
+    user.last_login_at = datetime.now(UTC)
+    token = create_access_token(user_id=user.id, role=user.role, email=user.email, session_version=user.session_version)
+    db.flush()
+    result = Token(access_token=token, user=UserOut.model_validate(user))
+    db.commit()
+    return result
 
+
+@router.get("/demo-profiles", include_in_schema=False)
+def demo_profiles():
+    if not settings.demo_accounts_enabled:
+        raise AppError(404,"not_found","Demo profiles are unavailable.")
+    return [{"role":role,"label":name,"email":email,"sub":org} for email,name,role,org in DEMO_USERS]
+
+class DemoLogin(BaseModel):
+    email: str = Field(max_length=255)
+
+@router.post("/demo-login", response_model=Token, include_in_schema=False)
+def demo_login(login_in: DemoLogin, db: DbSession, request: Request) -> Token:
+    if not settings.demo_accounts_enabled or login_in.email.strip().lower() not in DEMO_EMAILS:
+        raise AppError(404,"not_found","Demo sign-in is unavailable.")
+    return login(UserLogin(email=login_in.email,password=DEMO_PASSWORD),db,request)
 
 @router.get("/me", response_model=UserOut)
 def me(current_user: Annotated[User, Depends(get_current_user)]) -> User:

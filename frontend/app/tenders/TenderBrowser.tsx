@@ -1,102 +1,28 @@
-"use client";
-import { useEffect, useState } from "react";
-import Link from "next/link";
-import {motion,useReducedMotion} from "framer-motion";
-import UiIcon from "../components/UiIcon";
-import { listTenders, type Tender } from "@/lib/api";
-import {phaseOf} from "@/lib/tenderPresentation";
-import { useAuth } from "@/lib/authContext";
-
-const ada = (lovelace: number) => (lovelace / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 });
-const day = (iso: string) => new Date(iso).toLocaleDateString("en-GB", { dateStyle: "medium" });
-
-
-type View = "all" | "mine";
-
-/** All published tenders for everyone; buyers (and admins) also get "My tenders", drafts included. */
-export default function TenderBrowser({ initial, initialView }: { initial: Tender[]; initialView: View }) {
-  const { user, isLoading } = useAuth();
-  const canOwn = user?.role === "buyer";
-  const reduce=useReducedMotion();
-  const [view, setView] = useState<View>(initialView);
-  const [mine, setMine] = useState<Tender[] | null>(null);
-  const [mineOwner,setMineOwner]=useState<number|null>(null);
-  const [query,setQuery]=useState("");
-  const [status,setStatus]=useState("all");
-  const [error, setError] = useState("");
-
-  useEffect(() => {
-    if (view !== "mine" || !user || !canOwn) return;
-    setMine(null);
-    setError("");
-    let active=true;
-    listTenders({ creatorId: user.id })
-      .then(rows=>{if(active){setMine(rows);setMineOwner(user.id);}})
-      .catch((e) => {if(active)setError(e instanceof Error ? e.message : "Could not load your tenders.");});
-    return()=>{active=false;};
-  }, [view, user, canOwn]);
-
-  function choose(v: View) {
-    setView(v);
-    window.history.replaceState(null, "", v === "mine" ? "/tenders?view=mine" : "/tenders");
-  }
-
-  const showingMine = view === "mine" && canOwn;
-  const source = showingMine ? (mineOwner===user?.id?mine:null) : initial;
-  const list=source?.filter(t=>(status==="all"||t.status===status)&&`${t.title} ${t.description} ${t.category}`.toLowerCase().includes(query.toLowerCase()));
-
-  return (
-    <>
-      {canOwn && <div className="browser-actions"><Link className="btn btn-sm" href="/tenders/new">+ New tender</Link></div>}
-      {canOwn && (
-        <div className="tabs" role="tablist" aria-label="Which tenders">
-          <button type="button" role="tab" aria-selected={!showingMine} className={!showingMine ? "on" : ""} onClick={() => choose("all")}>
-            All tenders <span>{initial.length}</span>
-          </button>
-          <button type="button" role="tab" aria-selected={showingMine} className={showingMine ? "on" : ""} onClick={() => choose("mine")}>
-            My tenders {mine && <span>{mine.length}</span>}
-          </button>
-        </div>
-      )}
-
-      {view === "mine" && !isLoading && !canOwn && (
-        <div className="callout info">
-          {user ? "Only buyers create tenders, so there is no “My tenders” list for this account." : <><a className="link" href="/login">Sign in</a> as a buyer to see your own tenders.</>}
-        </div>
-      )}
-
-      <div className="browser-filters"><input aria-label="Search tenders" placeholder="Search tenders or categories" value={query} onChange={e=>setQuery(e.target.value)}/><select aria-label="Filter by status" value={status} onChange={e=>setStatus(e.target.value)}>{["all","draft","open","reveal","awarded","completed","cancelled"].map(s=><option key={s}>{s}</option>)}</select></div>
-      {error && <p role="alert" className="err" style={{ marginTop: 24 }}>{error}</p>}
-      {showingMine && mine === null && !error && <p className="muted" style={{ marginTop: 24 }}>Loading your tenders…</p>}
-      {list && list.length === 0 && (
-        <div className="empty">
-          {(query||status!=="all") ? <p>No matching tenders.</p> : showingMine ? (
-            <>
-              <p>You have not created any tenders yet.</p>
-              <Link className="btn btn-sm" href="/tenders/new">Create your first tender</Link>
-            </>
-          ) : (
-            <p>No published tenders yet.</p>
-          )}
-        </div>
-      )}
-
-      {list && list.length > 0 && (
-        <div className="market-grid">
-          {list.map((t) => (
-            <motion.article key={t.id} className="market-card" initial={reduce?false:{opacity:0,y:8}} animate={{opacity:1,y:0}} transition={{duration:.22}}>
-              <span className={`dash-status status-${phaseOf(t,Date.now())}`}>{phaseOf(t,Date.now())==="waiting"?"Awaiting outcome":phaseOf(t,Date.now())}</span>
-              <h3 style={{ margin: "10px 0 6px" }}>
-                <Link href={`/tenders/${t.id}`}>{t.title}</Link>
-              </h3>
-              <p style={{ marginBottom: 12 }}>{t.description || "No description"}</p>
-              <p><b>{ada(t.budget_lovelace)} ADA</b> · {t.category}</p>
-              <p className="muted sm">Bids close {day(t.bidding_end)} · reveal ends {day(t.reveal_end)}</p>
-              <Link className="market-action" href={`/tenders/${t.id}`}>{showingMine&&t.status==="draft"?"Manage draft":"View opportunity"}<UiIcon name="arrow"/></Link>
-            </motion.article>
-          ))}
-        </div>
-      )}
-    </>
-  );
+'use client';
+import {useEffect,useState} from 'react';
+import Link from 'next/link';
+import {motion,useReducedMotion} from 'framer-motion';
+import UiIcon from '../components/UiIcon';
+import {listTenders,request,type Tender} from '@/lib/api';
+import {phaseOf} from '@/lib/tenderPresentation';
+import {useAuth} from '@/lib/authContext';
+const PAGE_SIZE=24;
+const phases=[['all','All phases'],['draft','Draft'],['open','Bidding open'],['reveal','Reveal period'],['waiting','Verifying outcome'],['awarded','Awarded'],['completed','Completed'],['cancelled','Cancelled']];
+const day=(iso:string)=>new Date(iso).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+const ada=(value:number)=>(value/1e6).toLocaleString(undefined,{maximumFractionDigits:6});
+export default function TenderBrowser({initialView}:{initialView:'all'|'mine'}){
+ const {user,isLoading}=useAuth();const canOwn=user?.role==='buyer';const reduce=useReducedMotion();const [view,setView]=useState(initialView);const [query,setQuery]=useState('');const [appliedQuery,setAppliedQuery]=useState('');const [status,setStatus]=useState('all');const [sort,setSort]=useState('recent');const [page,setPage]=useState(0);const [rows,setRows]=useState<Tender[]|null>(null);const [error,setError]=useState('');const [revision,setRevision]=useState(0);const [now,setNow]=useState(Date.now);const [asOf,setAsOf]=useState('');
+ const [category,setCategory]=useState('');const [categories,setCategories]=useState<{name:string;count:number}[]>([]);const [layout,setLayout]=useState<'grid'|'list'>('grid');
+ useEffect(()=>{let live=true;request<{name:string;count:number}[]>('/public/tender-categories').then(v=>{if(live)setCategories(v)}).catch(()=>{});return()=>{live=false}},[]);
+ const mine=view==='mine'&&canOwn; const key=`${mine?user?.id:'public'}:${appliedQuery}:${status}:${sort}:${category}:${page}`;const [loadedKey,setLoadedKey]=useState('');
+ useEffect(()=>{const timer=setTimeout(()=>{setAppliedQuery(query.trim());setPage(0)},300);return()=>clearTimeout(timer)},[query]);
+ useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer)},[]);
+ useEffect(()=>{if(isLoading)return;let alive=true,running=false;setRows(null);setError('');async function load(){if(running)return;running=true;try{const data=await listTenders({creatorId:mine?user?.id:undefined,query:appliedQuery,phase:status==='all'?undefined:status,sort,category,limit:PAGE_SIZE+1,offset:page*PAGE_SIZE});if(alive){setRows(data);setLoadedKey(key);setAsOf(new Date().toLocaleTimeString());setError('')}}catch(e){if(alive)setError(e instanceof Error?e.message:'Could not load tenders')}finally{running=false}}void load();const timer=setInterval(load,15000);return()=>{alive=false;clearInterval(timer)}},[key,isLoading,revision,mine,user?.id,appliedQuery,status,sort,category,page]);
+ function choose(v:'all'|'mine'){setView(v);setPage(0);setStatus('all');history.replaceState(null,'',v==='mine'?'/tenders?view=mine':'/tenders')}
+ const current=loadedKey===key?rows:null;const visible=current?.slice(0,PAGE_SIZE).filter(t=>status==='all'||phaseOf(t,now)===status);
+ return <><div className="market-tools"><div className="apex-inline"><button className="dash-secondary" aria-pressed={layout==='grid'} onClick={()=>setLayout('grid')}>Grid</button><button className="dash-secondary" aria-pressed={layout==='list'} onClick={()=>setLayout('list')}>List</button><Link className="dash-secondary" href="/saved">Saved</Link></div>{canOwn&&<div className="tabs" aria-label="Tender scope"><button type="button" className={!mine?'on':''} aria-pressed={!mine} onClick={()=>choose('all')}>Public tenders</button><button type="button" className={mine?'on':''} aria-pressed={mine} onClick={()=>choose('mine')}>My tenders</button></div>}{canOwn&&<Link className="btn" href="/tenders/new">+ Create tender</Link>}</div>{view==='mine'&&!isLoading&&!canOwn&&<div className="callout info">Only buyers can manage their own tenders. Showing public records instead.</div>}
+ <div className="dash-panel"><div className="browser-filters"><input type="search" aria-label="Search all matching records" placeholder="Search title, description or category" value={query} maxLength={160} onChange={e=>setQuery(e.target.value)}/><select aria-label="Phase" value={status} onChange={e=>{setStatus(e.target.value);setPage(0)}}>{phases.filter(([v])=>mine||v!=='draft').map(([v,l])=><option key={v} value={v}>{l}</option>)}</select><select aria-label="Category" value={category} onChange={e=>{setCategory(e.target.value);setPage(0)}}><option value="">All categories</option>{categories.map(c=><option key={c.name} value={c.name}>{c.name} ({c.count})</option>)}</select><select aria-label="Sort" value={sort} onChange={e=>{setSort(e.target.value);setPage(0)}}><option value="recent">Newest first</option><option value="deadline">Bidding deadline</option><option value="budget">Highest budget</option></select><button type="button" className="dash-secondary" onClick={()=>{setQuery('');setAppliedQuery('');setStatus('all');setSort('recent');setCategory('');setPage(0)}}>Clear filters</button></div><div className="market-tools"><p className="muted" role="status">{current?`Page ${page+1} · ${visible?.length??0} displayed · Updated ${asOf}`:'Retrieving matching records…'}</p><button className="dash-secondary" onClick={()=>setRevision(v=>v+1)}><UiIcon name="refresh"/> Refresh</button></div></div>
+ {error&&<div className="callout err" role="alert">{error} {current&&'Previously loaded records may be stale.'}</div>}{!current&&!error?<div className="dash-skeleton" aria-label="Loading tenders"/>:null}{visible?.length===0&&<div className="ed-empty"><UiIcon name="search" size={32}/><h3>No matching tenders on this page</h3><p>Change the phase or search, or return to the previous page.</p></div>}
+ {visible&&visible.length>0&&<div className={`market-grid ${layout==='list'?'apex-market-list':''}`}>{visible.map(t=>{const phase=phaseOf(t,now);return <motion.article key={t.id} initial={reduce?false:{opacity:0,y:8}} animate={{opacity:1,y:0}} className="market-card"><div className="ed-market-top"><span>{t.category||'General'}</span><span className={`dash-status status-${phase}`}>{phases.find(([v])=>v===phase)?.[1]??phase}</span></div><div className="ed-market-art"><UiIcon name="tenders" size={38}/><span>#{t.id}</span></div><h3><Link href={`/tenders/${t.id}`}>{t.title}</Link></h3><p>{t.description||'No description provided.'}</p><div className="ed-market-money"><div><small>Budget</small><b>{ada(t.budget_lovelace)} ADA</b></div><div><small>Bids close</small><b>{day(t.bidding_end)}</b></div></div><p className="muted sm">Reveal ends {day(t.reveal_end)}</p><Link className="market-action" href={`/tenders/${t.id}`}>{mine&&phase==='draft'?'Manage draft':'View tender'}<UiIcon name="arrow"/></Link></motion.article>})}</div>}
+ <div className="market-pagination"><button className="dash-secondary" disabled={page===0||!current} onClick={()=>setPage(v=>Math.max(0,v-1))}>← Previous</button><span>Page {page+1}</span><button className="dash-secondary" disabled={!current||current.length<=PAGE_SIZE} onClick={()=>setPage(v=>v+1)}>Next →</button></div></>
 }

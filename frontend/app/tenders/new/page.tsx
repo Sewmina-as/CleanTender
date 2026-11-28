@@ -28,6 +28,7 @@ export default function NewTenderPage() {
   const { user, isLoading } = useAuth();
   const [title, setTitle] = useState("");
   const [description, setDescription] = useState("");
+  const [qualifications,setQualifications]=useState("");
   const [category, setCategory] = useState("construction");
   const [budget, setBudget] = useState("");
   const [biddingEnd, setBiddingEnd] = useState("");
@@ -59,6 +60,7 @@ export default function NewTenderPage() {
       const tender = await createTender({
         title: title.trim(),
         description,
+        qualification_requirements:qualifications,
         category,
         budget_lovelace: budgetLovelace,
         bidding_end: new Date(biddingEnd).toISOString(),
@@ -102,6 +104,7 @@ export default function NewTenderPage() {
         <label className="field">Description
           <textarea rows={4} value={description} onChange={(e) => setDescription(e.target.value)} />
         </label>
+        <label className="field">Supplier qualifications (optional)<textarea rows={3} maxLength={12000} value={qualifications} onChange={e=>setQualifications(e.target.value)} placeholder="Required licenses, experience, certificates or delivery capability"/><small>These are published requirements, not automated supplier certification.</small></label>
         <div className="row2">
           <label className="field">Category
             <select value={category} onChange={(e) => setCategory(e.target.value)}>

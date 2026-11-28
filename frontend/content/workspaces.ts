@@ -1,0 +1,7 @@
+export const workspaceCopy={buyer:{title:"Procurement workspace",text:"Create, publish and manage your procurement portfolio.",icon:"◈"},vendor:{title:"Supplier workspace",text:"Find opportunities and follow your sealed bid receipts.",icon:"◇"},auditor:{title:"Independent assurance",text:"Review payment authorizations and recorded chain activity.",icon:"◎"},admin:{title:"Platform administration",text:"Monitor automation and provision verified accounts.",icon:"▦"}};
+export const sections = {
+  buyer: [["overview","Overview"],["actions","Action centre"],["notifications","Notifications"],["tenders","My tenders"],["contracts","Active contracts"],["payments","Payments & reports"]],
+  vendor: [["overview","Overview"],["actions","Action centre"],["notifications","Notifications"],["receipts","My receipts"],["outcomes","My bid outcomes"],["contracts","My contracts"],["payments","Payments & reports"],["tenders","Opportunities"]],
+  auditor: [["overview","Overview"],["actions","Action centre"],["notifications","Notifications"],["approvals","Approval queue"],["tenders","Assigned tenders"],["contracts","Assigned contracts"],["activity","Chain activity"]],
+  admin: [["overview","Overview"],["actions","Action centre"],["notifications","Notifications"],["accounts","Accounts"],["contracts","Contract monitoring"],["automation","Automation"],["tenders","Tender directory"],["activity","Chain activity"]],
+} as const;

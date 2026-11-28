@@ -1,5 +1,7 @@
 "use client";
 import {useEffect,useState} from "react";
+import Clarifications from "../../components/Clarifications";
+import BookmarkButton from "../../components/BookmarkButton";
 import PhaseBanner from "./PhaseBanner";
 import {phaseOf,visibleBidAmount} from "@/lib/tenderPresentation";
 import Link from "next/link";
@@ -11,6 +13,7 @@ import {useAuth} from "@/lib/authContext";
 import { API_URL, getTender, listBids, listDocuments, listMilestones, downloadDocument, type Tender, type Milestone, type Bid, type TenderDocument, request } from "@/lib/api";
 
 import BidForm from "./BidForm";
+import ContractAward from "./ContractAward";
 import MilestonesList from "./MilestonesList";
 import PublishForm from "./PublishForm";
 import RevealForm from "./RevealForm";
@@ -21,6 +24,7 @@ import PageHeader from "../../components/PageHeader";
 import SiteHeader from "../../components/SiteHeader";
 
 type ChainConfig = {
+  profile?: string;
   winner_source: "database" | "midnight";
   placeholders_allowed: boolean;
   auto_open?: boolean;
@@ -34,7 +38,7 @@ async function getChainConfig(): Promise<ChainConfig> {
   return res.json();
 }
 
-const STEPS = ["draft", "open", "reveal", "awarded", "completed"] as const;
+const STEPS = ["draft", "open", "reveal", "waiting", "awarded", "completed"] as const;
 const ada = (n: number) => (n / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 });
 const when = (iso: string) => new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 const short = (h: string) => `${h.slice(0, 10)}…${h.slice(-6)}`;
@@ -52,7 +56,7 @@ export default function TenderPage(){
   const [view,setView]=useState("overview");
   const [now,setNow]=useState(Date.now);
   useEffect(()=>{const timer=setInterval(()=>setNow(Date.now()),1000);return()=>clearInterval(timer);},[]);
-  useEffect(()=>{const sync=()=>{const v=location.hash.slice(1);setView(["overview","tender-actions","milestones","bid-list","chain-history","documents"].includes(v)?v:"overview");};sync();window.addEventListener("hashchange",sync);return()=>window.removeEventListener("hashchange",sync);},[tenderId]);
+  useEffect(()=>{const sync=()=>{const v=location.hash.slice(1);setView(["overview","tender-actions","milestones","bid-list","chain-history","documents","clarifications"].includes(v)?v:"overview");};sync();window.addEventListener("hashchange",sync);return()=>window.removeEventListener("hashchange",sync);},[tenderId]);
   function selectView(v:string){setView(v);location.hash=v;}
 
   useEffect(()=>{
@@ -80,10 +84,11 @@ export default function TenderPage(){
   const webMidnight = onMidnight && Boolean(chain.midnight_web_bidding);
   const cutoff = chain.midnight_cutoff_minutes ?? 10;
 
-  const step = STEPS.indexOf(tender.status as (typeof STEPS)[number]);
+
 
   // The worker updates the status every few seconds, so go by the deadlines themselves.
   const phase=phaseOf(tender,now);
+  const step=STEPS.indexOf(phase as (typeof STEPS)[number]);
   const biddingClosed = now >= new Date(tender.bidding_end).getTime();
   const revealClosed = now >= new Date(tender.reveal_end).getTime();
   const canBid = tender.status === "open" && !biddingClosed;
@@ -100,7 +105,7 @@ export default function TenderPage(){
   const activeView=view==="tender-actions"&&!hasActions?"overview":view;
   const nextAction=tender.status==="draft"&&ownBuyer?"Review and publish":isVendor&&canBid?"Submit a sealed bid":isVendor&&canReveal?"Reveal your bid":tender.status==="awarded"&&(ownBuyer||assignedAuditor)?"Review milestones":"View bids";
   const nextView=tender.status==="awarded"&&(ownBuyer||assignedAuditor)?"milestones":(ownBuyer&&tender.status==="draft")||(isVendor&&(canBid||canReveal))?"tender-actions":"bid-list";
-  const tabs=[{id:"overview",label:"Overview",icon:"overview"},{id:"tender-actions",label:ownBuyer?"Manage tender":"Bid actions",icon:"actions"},{id:"bid-list",label:`Bids (${bids.length})`,icon:"lock"},{id:"milestones",label:"Milestones",icon:"approvals"},{id:"documents",label:`Documents (${docs.length})`,icon:"tenders"},{id:"chain-history",label:"Activity",icon:"activity"}];
+  const tabs=[{id:"overview",label:"Overview",icon:"overview"},{id:"tender-actions",label:ownBuyer?"Manage tender":"Bid actions",icon:"actions"},{id:"bid-list",label:`Bids (${bids.length})`,icon:"lock"},{id:"milestones",label:"Milestones",icon:"approvals"},{id:"clarifications",label:"Clarifications",icon:"clarifications"},{id:"documents",label:`Documents (${docs.length})`,icon:"tenders"},{id:"chain-history",label:"Activity",icon:"activity"}];
   return (
     <>
     <SiteHeader />
@@ -113,18 +118,21 @@ export default function TenderPage(){
         actions={<span className={`dash-status status-${phase}`}>{phase==="waiting"?"Awaiting outcome":phase}</span>}
       />
 
-      <nav className="detail-tabs" aria-label="Tender sections">{tabs.filter(t=>t.id!=="tender-actions"||hasActions).map(t=><button key={t.id} type="button" aria-current={activeView===t.id?"page":undefined} onClick={()=>selectView(t.id)} className={activeView===t.id?"selected":""}><UiIcon name={t.icon}/>{t.label}</button>)}</nav>
+      <nav className="detail-tabs" aria-label="Tender sections">{tabs.filter(t=>(t.id!=="tender-actions"||hasActions)&&(t.id!=="clarifications"||tender.status!=="draft")).map(t=><button key={t.id} type="button" aria-current={activeView===t.id?"page":undefined} onClick={()=>selectView(t.id)} className={activeView===t.id?"selected":""}><UiIcon name={t.icon}/>{t.label}</button>)}</nav>
       <div className="detail-content">
+      {tender.status!=="draft"&&<BookmarkButton id={tenderId}/>}
+      {chain.profile==="test"&&<div className="callout info">Simulated test tender. No real escrow or payment transactions.</div>}
+      {activeView==="clarifications"&&tender.status!=="draft"&&<Clarifications key={`${tenderId}:${user?.id}`} id={tenderId} open={canBid} ownBuyer={ownBuyer}/>}
       {user&&<RoleHelp role={user.role} compact/>}
       <section hidden={activeView!=="overview"} className="detail-view">
         <PhaseBanner phase={phase} tender={tender} now={now} bidCount={bids.length} revealedCount={revealedCount} cutoff={cutoff} online={webMidnight} action={nextAction} onAction={()=>selectView(nextView)}/>
       {tender.status === "cancelled" ? (
         <p className="err" role="status">Cancelled</p>
       ) : (
-        <ol className="stepper" aria-label="Tender progress">
+        <ol className="stepper" data-phase={phase} aria-label="Tender progress">
           {STEPS.map((s, i) => (
             <li key={s} className={i < step ? "done" : i === step ? "now" : ""} aria-current={i === step ? "step" : undefined}>
-              {s}
+              {s==="waiting"?"Verifying":s}
             </li>
           ))}
         </ol>
@@ -139,7 +147,8 @@ export default function TenderPage(){
         <div><span className="eyebrow">Reveal ends</span><b>{when(tender.reveal_end)}</b></div>
         {biddingClosed && tender.winning_bid != null && <div><span className="eyebrow">Winning bid</span><b>{ada(tender.winning_bid)} ADA</b></div>}
       </div>
-        <div className="detail-overview-grid"><article className="dash-panel"><h2>About this tender</h2><p className="tender-description">{tender.description||"No description has been provided."}</p></article><article className="dash-panel"><h2>At a glance</h2><div className="detail-counts"><div><b>{bids.length}</b><span>Indexed bids</span></div><div><b>{milestones.length}</b><span>Milestones</span></div><div><b>{docs.length}</b><span>Documents</span></div></div><p className="muted">{tender.assigned_auditor_id!=null?`Independent auditor assigned · account #${tender.assigned_auditor_id}`:"An auditor will be assigned during eligible tender opening."}</p><Link className="dash-link" href="/guide">Understand the process <UiIcon name="arrow" size={16}/></Link></article></div>
+        {user&&(tender.status==="awarded"||tender.status==="completed")&&<ContractAward key={`${user.id}:${tender.id}`} tenderId={tender.id} role={user.role} userId={user.id}/>}
+        <div className="detail-overview-grid"><article className="dash-panel"><h2>About this tender</h2><p className="tender-description">{tender.description||"No description has been provided."}</p></article><article className="dash-panel"><h2>Supplier qualifications</h2><p className="tender-description">{tender.qualification_requirements||"No additional qualifications have been published."}</p></article><article className="dash-panel"><h2>At a glance</h2><div className="detail-counts"><div><b>{bids.length}</b><span>Indexed bids</span></div><div><b>{milestones.length}</b><span>Milestones</span></div><div><b>{docs.length}</b><span>Documents</span></div></div><p className="muted">{tender.assigned_auditor_id!=null?`Independent auditor assigned · account #${tender.assigned_auditor_id}`:"An auditor will be assigned during eligible tender opening."}</p><Link className="dash-link" href="/guide">Understand the process <UiIcon name="arrow" size={16}/></Link></article></div>
       </section>
       <section hidden={activeView!=="tender-actions"} className="detail-view tender-actions-area"><div className="detail-section-head"><h2>What you can do</h2><p>Available actions depend on your account and the tender stage.</p></div>
       {!user&&<div className="callout info">Sign in to take part. <Link className="dash-link" href="/login">Sign in →</Link></div>}
@@ -161,7 +170,7 @@ export default function TenderPage(){
         <CancelPanel tenderId={tenderId} status={tender.status} creatorId={tender.creator_id} />
       )}
       {isVendor && (!onMidnight || webMidnight) && canBid && (
-        <BidForm key={`${user?.id}:${tenderId}`} tenderId={tenderId} midnight={webMidnight} biddingEnd={tender.bidding_end} cutoffMinutes={cutoff} minimumBid={tender.minimum_bid_lovelace ?? 1} budget={tender.budget_lovelace} />
+        <BidForm key={`${user?.id}:${tenderId}`} tenderId={tenderId} midnight={webMidnight} simulated={chain.profile==="test"} biddingEnd={tender.bidding_end} cutoffMinutes={cutoff} minimumBid={tender.minimum_bid_lovelace ?? 1} budget={tender.budget_lovelace} />
       )}
       {isVendor && (!onMidnight || webMidnight) && canReveal && (
         <RevealForm key={`${user?.id}:${tenderId}`} tenderId={tenderId} revealEnd={tender.reveal_end} midnight={webMidnight} cutoffMinutes={cutoff} />
@@ -181,16 +190,14 @@ export default function TenderPage(){
       <section hidden={activeView!=="chain-history"} className="detail-view">
       {(tender.escrow_tx || tender.midnight_contract) && (
         <section className="block">
-          <h2>On-chain record</h2>
+          <h2>{chain.profile==="test"?"Simulated references":"On-chain record"}</h2>
           {tender.escrow_tx && (
             <p>
-              Cardano escrow:{" "}
-              <a className="dash-link" href={`https://preprod.cardanoscan.io/transaction/${tender.escrow_tx}`} target="_blank" rel="noreferrer">
-                {short(tender.escrow_tx)}
-              </a>
+              {chain.profile==="test"?"Placeholder escrow:":"Cardano escrow:"}{" "}
+              {chain.profile==="test"?<code>{short(tender.escrow_tx)}</code>:<a className="dash-link" href={`https://preprod.cardanoscan.io/transaction/${tender.escrow_tx}`} target="_blank" rel="noreferrer">{short(tender.escrow_tx)}</a>}
             </p>
           )}
-          {tender.midnight_contract && <p>Midnight contract: <code>{short(tender.midnight_contract)}</code></p>}
+          {tender.midnight_contract && <p>{chain.profile==="test"?"Placeholder contract:":"Midnight contract:"} <code>{short(tender.midnight_contract)}</code></p>}
           {tender.winner_payout_key && <p>Winner payout key: <code>{short(tender.winner_payout_key)}</code></p>}
         </section>
       )}
@@ -200,11 +207,12 @@ export default function TenderPage(){
         <p className="muted sm">Recorded activity is refreshed automatically. Cardano transaction links allow independent testnet verification.</p>
         {events.length === 0 ? <p className="muted">No recorded events yet.</p> : <ol className="ct-timeline">{events.map(event => <li key={event.id}>
           <div><b>{event.event_type.replaceAll("_", " ")}</b><small>{event.chain} · {when(event.observed_at)}</small></div>
-          {event.tx_hash && event.chain === "cardano" && <a className="dash-link" href={`https://preprod.cardanoscan.io/transaction/${event.tx_hash}`} target="_blank" rel="noreferrer">{short(event.tx_hash)} ↗</a>}
+          {event.tx_hash && event.chain === "cardano" && chain.profile!=="test" && <a className="dash-link" href={`https://preprod.cardanoscan.io/transaction/${event.tx_hash}`} target="_blank" rel="noreferrer">{short(event.tx_hash)} ↗</a>}
         </li>)}</ol>}
       </section>
       </section>
       <section hidden={activeView!=="milestones"} className="detail-view">      {tender.assigned_auditor_id != null && <p className="muted sm">Independent auditor assigned: account #{tender.assigned_auditor_id}</p>}
+      {(ownBuyer||assignedAuditor)&&tender.status==="awarded"&&<div className="callout info"><strong>Review the supplier evidence before authorizing payment.</strong> <Link className="dash-secondary" href={`/contracts/${tender.id}`}>Open contract workspace →</Link></div>}
       <div className="detail-milestones"><MilestonesList
         tenderId={tenderId}
         initialMilestones={milestones}
@@ -252,6 +260,7 @@ export default function TenderPage(){
             {docs.map((d) => (
               <li key={d.id}>
                 <button className="dash-link" onClick={()=>{setDownloadError("");downloadDocument(d.id,d.filename).catch(e=>setDownloadError(e.message));}}>{d.filename}</button>
+                {ownBuyer&&tender.status==="draft"&&<button className="dash-secondary" type="button" onClick={async()=>{if(!window.confirm(`Remove ${d.filename} from this draft?`))return;setDownloadError("");try{await request(`/documents/${d.id}`,{method:"DELETE"});window.dispatchEvent(new Event("cleantender:refresh-tender"));}catch(e){setDownloadError(e instanceof Error?e.message:"Unable to remove document");}}}>Remove draft file</button>}
                 <span className="muted sm">{kb(d.size_bytes)} · SHA-256 <code>{d.sha256.slice(0, 12)}…</code></span>
               </li>
             ))}

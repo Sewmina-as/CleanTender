@@ -102,7 +102,7 @@ def submit_bid(
             message=f"Cannot submit bid: tender is currently in '{tender.status}' status, must be 'open'.",
         )
     # The worker moves the status every few seconds; the deadline itself is what counts.
-    if now >= tender.bidding_end:
+    if now >= to_utc(tender.bidding_end):
         raise AppError(400, "bidding_closed", "Bidding has closed for this tender.")
 
     bidder_key = bid_in.bidder_key.strip().lower()
@@ -127,6 +127,8 @@ def submit_bid(
             BidIndex.bidder_key == bidder_key,
         )
     )
+    if existing and existing.vendor_id is not None and existing.vendor_id != _vendor.user_id:
+        raise ConflictError("bid_exists", "This bidder key is already reserved.")
     if existing and existing.commitment != commitment:
         raise ConflictError("bid_exists", "This bidder key already has a different commitment.")
 
@@ -135,7 +137,7 @@ def submit_bid(
             raise AppError(400, "invalid_key", "Bidder key must be 64 hex characters.")
         if not tender.midnight_contract:
             raise AppError(409, "no_contract", "This tender has no Midnight contract.")
-        if now >= tender.bidding_end - midnight_jobs.cutoff():
+        if now >= to_utc(tender.bidding_end) - midnight_jobs.cutoff():
             raise AppError(
                 400, "online_bidding_closed",
                 f"Online bidding closes {settings.midnight_cutoff_minutes} minutes before the deadline "
@@ -153,6 +155,7 @@ def submit_bid(
         bidder_key=bidder_key,
         commitment=commitment,
         placed_at=now,
+        vendor_id=_vendor.user_id,
     )
     db.add(bid)
     if _on_midnight():
@@ -187,16 +190,16 @@ def reveal_bid(
         raise AppError(
             400, "invalid_state", f"Bids cannot be revealed while the tender is '{tender.status}'."
         )
-    if now < tender.bidding_end:
+    if now < to_utc(tender.bidding_end):
         raise AppError(400, "bidding_open", "Bidding is still open. Reveal after it closes.")
-    if now >= tender.reveal_end:
+    if now >= to_utc(tender.reveal_end):
         raise AppError(400, "reveal_closed", "The reveal period has ended.")
 
     secret = body.secret.strip().lower()
     if not _HEX.match(secret):
         raise AppError(400, "invalid_secret", "The bid secret must be a hex string.")
     if _on_midnight():
-        return _reveal_on_midnight(db, tender, secret, body, now)
+        return _reveal_on_midnight(db, tender, secret, body, now, _vendor.user_id)
 
     # Find the bid: new bids by the key derived from the secret, old bids by the key itself.
     candidates = {bid_commitments.bidder_key_for(secret), secret}
@@ -211,6 +214,9 @@ def reveal_bid(
         raise NotFoundError("Sealed bid for this secret")
     if bid.revealed_at is not None:
         raise ConflictError("already_revealed", "This bid has already been revealed.")
+
+    if bid.vendor_id is not None and bid.vendor_id != _vendor.user_id:
+        raise AppError(403, "bid_owner", "Only the original bidder may reveal this bid.")
 
     # New receipts bind the payout and tender ID in both modes.
     secure = len(secret) == 64 and bid.bidder_key == bid_commitments.midnight_bidder_key(secret)
@@ -245,6 +251,7 @@ def reveal_bid(
     if body.amount_lovelace > tender.budget_lovelace:
         raise AppError(400, "over_budget", "This bid is above the tender budget and is not valid.")
 
+    bid.identity_reveal_verified = bid.vendor_id is not None and secure
     bid.revealed_amount = body.amount_lovelace
     bid.revealed_at = now
     bid.payout_key = body.payout_key
@@ -266,9 +273,9 @@ def reveal_bid(
     return bid
 
 
-def _reveal_on_midnight(db: Session, tender, secret: str, body: BidRevealRequest, now: datetime) -> BidIndex:
+def _reveal_on_midnight(db: Session, tender, secret: str, body: BidRevealRequest, now: datetime, vendor_id: int | None = None) -> BidIndex:
     """Check the reveal here (friendly errors), then queue it; Midnight re-checks it on-chain."""
-    if now >= tender.reveal_end - midnight_jobs.cutoff():
+    if now >= to_utc(tender.reveal_end) - midnight_jobs.cutoff():
         raise AppError(
             400, "online_reveal_closed",
             f"Online reveals close {settings.midnight_cutoff_minutes} minutes before the reveal deadline.",
@@ -283,6 +290,8 @@ def _reveal_on_midnight(db: Session, tender, secret: str, body: BidRevealRequest
         raise NotFoundError("Sealed bid for this secret")
     if bid.revealed_at is not None:
         raise ConflictError("already_revealed", "This bid has already been revealed.")
+    if bid.vendor_id is not None and bid.vendor_id != vendor_id:
+        raise AppError(403, "bid_owner", "Only the original bidder may reveal this bid.")
     pending = db.scalars(
         select(MidnightJob).where(
             MidnightJob.tender_id == tender.id, MidnightJob.bidder_key == key, MidnightJob.kind == "reveal",
@@ -301,6 +310,7 @@ def _reveal_on_midnight(db: Session, tender, secret: str, body: BidRevealRequest
         raise AppError(400, "below_minimum", "Bid is below the minimum payable milestone plan.")
     if body.amount_lovelace > tender.budget_lovelace:
         raise AppError(400, "over_budget", "This bid is above the tender budget and is not valid.")
+    bid.identity_reveal_verified = bid.vendor_id is not None and bid.vendor_id == vendor_id
     db.add(MidnightJob(tender_id=tender.id, bidder_key=key, kind="reveal",
                        payload={"secret": secret, "amount": body.amount_lovelace, "payout": body.payout_key.lower()}))
     db.commit()
@@ -317,9 +327,12 @@ def bid_status(tender_id: int, bidder_key: str, db: Annotated[Session, Depends(g
     if not _HEX64.match(key):
         raise AppError(400, "invalid_key", "Bidder key must be 64 hex characters.")
     bid = db.scalars(select(BidIndex).where(BidIndex.tender_id == tender_id, BidIndex.bidder_key == key)).first()
+    def safe_job(kind):
+        job = midnight_jobs.job_state(db, tender_id, key, kind)
+        return {"state":job["state"], "error":"Transaction failed. Check the deadline and retry or contact the operator." if job["state"] == "failed" else None}
     return {
         "exists": bid is not None,
         "revealed": bool(bid and _public_bid(bid, tender, _now()).revealed_at),
-        "bid": midnight_jobs.job_state(db, tender_id, key, "bid"),
-        "reveal": midnight_jobs.job_state(db, tender_id, key, "reveal"),
+        "bid": safe_job("bid"),
+        "reveal": safe_job("reveal"),
     }

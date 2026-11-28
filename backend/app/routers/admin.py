@@ -102,7 +102,7 @@ def get_admin_overview(
                 "event_type": e.event_type,
                 "tender_id": e.tender_id,
                 "tx_hash": e.tx_hash,
-                "payload": e.payload if principal.role == "admin" else {},
+                "payload": {},
                 "observed_at": e.observed_at.isoformat() if e.observed_at else None,
             }
             for e in events
@@ -132,6 +132,9 @@ def force_sync(tender_id: int, db: DbSession) -> SyncResult:
 
 @router.post("/tenders/{tender_id}/relay", response_model=RelayJobOut, status_code=202, dependencies=[Depends(require_admin)])
 def queue_relay(tender_id: int, db: DbSession) -> RelayJob:
+    if settings.profile == "test":
+        from app.core.errors import AppError
+        raise AppError(409,"test_only","External relay is disabled in test mode.")
     return relayer.queue_job_for_admin(db, tender_id)
 
 
@@ -152,10 +155,13 @@ def list_users(db: DbSession, offset: int = 0) -> list[User]:
 
 
 @router.post("/users", response_model=UserOut, status_code=201, dependencies=[Depends(require_admin)])
-def provision_user(body: UserCreate, db: DbSession) -> User:
+def provision_user(body: UserCreate, db: DbSession, who: Annotated[Principal, Depends(require_admin)]) -> User:
     user = User(email=body.email, password_hash=hash_password(body.password), full_name=body.full_name.strip(), role=body.role, organization=body.organization, wallet_address=body.wallet_address)
     db.add(user)
     try:
+        db.flush()
+        from app.routers.accounts import audit
+        audit(db,user.id,who.user_id,"account_created","Administrator provisioned account.")
         db.commit()
     except IntegrityError as exc:
         db.rollback()

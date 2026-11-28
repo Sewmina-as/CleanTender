@@ -12,16 +12,18 @@ function lovelace(value: string): number { if(!/^\d+(\.\d{1,6})?$/.test(value.tr
 export default function DraftEditor({tender,milestones}:{tender:Tender;milestones:Milestone[]}) {
   const {user}=useAuth(); const router=useRouter();
   const [title,setTitle]=useState(tender.title),[description,setDescription]=useState(tender.description),[category,setCategory]=useState(tender.category);
+  const [qualifications,setQualifications]=useState(tender.qualification_requirements??"");
   const [bidding,setBidding]=useState(localDate(tender.bidding_end)),[reveal,setReveal]=useState(localDate(tender.reveal_end));
   const [plan,setPlan]=useState(milestones.map(m=>String(m.amount_lovelace/1e6)));
   const [expanded,setExpanded]=useState(false),[file,setFile]=useState<File|null>(null),[message,setMessage]=useState(""),[busy,setBusy]=useState(false);
   if(!canManageTender(user,tender.creator_id)) return null;
-  async function save(e:React.FormEvent){e.preventDefault();setBusy(true);setMessage("");try{const amounts=plan.map(lovelace);const budget=amounts.reduce((s,n)=>s+n,0);if(!Number.isSafeInteger(budget))throw new Error("Budget is too large.");await updateTender(tender.id,{title,description,category,bidding_end:new Date(bidding).toISOString(),reveal_end:new Date(reveal).toISOString(),budget_lovelace:budget,milestones:amounts.map(amount_lovelace=>({amount_lovelace}))});setMessage("Draft updated.");refreshTender();}catch(err){setMessage(err instanceof Error?err.message:"Draft update failed.");}finally{setBusy(false);}}
+  async function save(e:React.FormEvent){e.preventDefault();setBusy(true);setMessage("");try{const amounts=plan.map(lovelace);const budget=amounts.reduce((s,n)=>s+n,0);if(!Number.isSafeInteger(budget))throw new Error("Budget is too large.");await updateTender(tender.id,{title,description,category,qualification_requirements:qualifications,bidding_end:new Date(bidding).toISOString(),reveal_end:new Date(reveal).toISOString(),budget_lovelace:budget,milestones:amounts.map(amount_lovelace=>({amount_lovelace}))});setMessage("Draft updated.");refreshTender();}catch(err){setMessage(err instanceof Error?err.message:"Draft update failed.");}finally{setBusy(false);}}
   async function upload(){if(!file)return;setBusy(true);setMessage("");try{await uploadTenderDocument(tender.id,file);setFile(null);setMessage("Document uploaded and SHA-256 recorded.");refreshTender();}catch(err){setMessage(err instanceof Error?err.message:"Upload failed.");}finally{setBusy(false);}}
   return <section className="panel"><button type="button" className="btn btn-sm" onClick={()=>setExpanded(!expanded)}>{expanded?"Close draft editor":"Edit draft / attach documents"}</button>
     {expanded&&<><p className="muted sm">Edit terms and attach specifications before opening. Once escrow opening starts, terms and documents are frozen.</p><form className="form" onSubmit={save}>
       <label className="field">Title<input value={title} onChange={e=>setTitle(e.target.value)} required minLength={3} maxLength={200}/></label>
       <label className="field">Description<textarea value={description} onChange={e=>setDescription(e.target.value)}/></label>
+      <label className="field">Supplier qualifications<textarea maxLength={12000} value={qualifications} onChange={e=>setQualifications(e.target.value)}/></label>
       <label className="field">Category<input value={category} onChange={e=>setCategory(e.target.value)} required/></label>
       <label className="field">Bidding ends<input type="datetime-local" value={bidding} onChange={e=>setBidding(e.target.value)} required/></label>
       <label className="field">Reveal ends<input type="datetime-local" value={reveal} onChange={e=>setReveal(e.target.value)} required/></label>

@@ -41,6 +41,8 @@ def apply_bids(db: Session, tender_id: int, rows: list[midnight.MidnightBid]) ->
         elif bid.commitment != commitment:
             logger.warning("tender %s: ledger commitment differs for %s; using the ledger", tender_id, key[:8])
             bid.commitment = commitment
+            bid.vendor_id = None
+            bid.identity_reveal_verified = False
         # A ledger observation is authoritative, including jobs whose response was lost.
         for job in db.scalars(select(MidnightJob).where(MidnightJob.tender_id == tender_id,
             MidnightJob.bidder_key == key, MidnightJob.status.in_(("pending", "failed")))).all():

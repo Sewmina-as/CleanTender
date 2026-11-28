@@ -1,5 +1,5 @@
 "use client";
-import { refreshTender } from "@/lib/api";
+import { request, refreshTender } from "@/lib/api";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
 import { approveMilestone, auditMilestone, listMilestones, releaseMilestone, type Milestone } from "@/lib/api";
@@ -47,6 +47,7 @@ export default function MilestonesList({
   const [releaseTxInputs, setReleaseTxInputs] = useState<Record<number, string>>({});
   const [openReleaseForm, setOpenReleaseForm] = useState<number | null>(null);
   const [error, setError] = useState("");
+  const [reviewPosition,setReviewPosition]=useState<number|null>(null);const [reviewReason,setReviewReason]=useState("");
   // "Pay on Cardano": the worker runs release.mjs; when it finishes, reload the milestones.
   const reloadMilestones = useCallback(() => {
     listMilestones(tenderId).then(setMilestones).catch(() => undefined);
@@ -145,7 +146,7 @@ export default function MilestonesList({
 
       {isCompleted && (
         <div style={{ background: "rgba(74,222,128,.15)", color: "#166534", padding: "12px 18px", borderRadius: 10, marginBottom: 20, fontWeight: 600 }}>
-          🎉 All milestones have been verified and released from the Cardano escrow smart contract. Tender is fully completed!
+          🎉 {actions?.simulated_payment?"All simulated milestones are complete. No funds moved.":"All milestones are marked released. Tender is fully completed."}
         </div>
       )}
 
@@ -197,9 +198,11 @@ export default function MilestonesList({
                     </button>
                   )}
 
+                  {escrowVersion===2&&m.status==="approved"&&!m.auditor_approved_at&&isAwarded&&user?.role==="auditor"&&actions?.can_audit&&<button type="button" className="dash-secondary" onClick={()=>{setReviewPosition(m.position);setReviewReason("");}}>Request changes</button>}
                   {escrowVersion === 2 && m.status === "approved" && !m.auditor_approved_at && (
                     isAwarded && user?.role === "auditor" && actions?.can_audit ? <button type="button" className="btn btn-sm" onClick={async () => { try { await auditMilestone(tenderId, m.position); setMilestones(await listMilestones(tenderId)); refreshTender(); } catch (err) { setError(err instanceof Error ? err.message : "Audit failed"); } }}>Authorize payment</button> : <span className="muted sm">Waiting for auditor</span>
                   )}
+                  {canManage && m.status === "approved" && actions?.simulated_payment && !!m.auditor_approved_at && <button className="btn" disabled={actionLoading!==null} onClick={async()=>{setActionLoading(m.position);setError("");try{await request(`/tenders/${tenderId}/milestones/${m.position}/simulate-payment`,{method:"POST"});reloadMilestones()}catch(e){setError(e instanceof Error?e.message:"Simulation failed")}finally{setActionLoading(null)}}}>Simulate payment (no funds)</button>}
                   {canManage && m.status === "approved" && payOnChain && (escrowVersion === 1 || !!m.auditor_approved_at) && (
                     release && (release.state === "queued" || release.state === "running") && release.position === m.position ? (
                       <span className="pill2 approved" role="status">Paying on Cardano…</span>
@@ -215,7 +218,7 @@ export default function MilestonesList({
                       </button>
                     )
                   )}
-                  {canManage && m.status === "approved" && !payOnChain && actions?.escrow_locked === false && (
+                  {canManage && m.status === "approved" && !payOnChain && !actions?.simulated_payment && actions?.escrow_locked === false && (
                     <button
                       type="button"
                       className="btn btn-sm"
@@ -231,6 +234,9 @@ export default function MilestonesList({
                     </button>
                   )}
                 </div>
+              {m.review_note&&<div className="callout info"><strong>Latest auditor feedback</strong><p>{m.review_note}</p><small>{m.status==="pending"?"Buyer must review the feedback and approve again.":"Feedback retained for reference."} Do not include private or personal information.</small></div>}
+              {reviewPosition===m.position&&<form className="form" onSubmit={async e=>{e.preventDefault();setError("");setActionLoading(m.position);try{await request(`/tenders/${tenderId}/milestones/${m.position}/request-changes`,{method:"POST",body:JSON.stringify({reason:reviewReason})});setReviewPosition(null);reloadMilestones();}catch(e){setError(e instanceof Error?e.message:"Unable to request changes");}finally{setActionLoading(null);}}}><label className="field">Public review note (no private information)<textarea required minLength={5} maxLength={1000} value={reviewReason} onChange={e=>setReviewReason(e.target.value)}/></label><button className="btn" disabled={actionLoading!==null}>Return to buyer for review</button><button type="button" className="dash-secondary" onClick={()=>setReviewPosition(null)}>Cancel</button></form>}
+
               </div>
 
               {m.release_tx && (
@@ -253,7 +259,7 @@ export default function MilestonesList({
                   <pre style={{ whiteSpace: "pre-wrap", margin: "6px 0 0", fontSize: ".76rem" }}>{release.error}</pre>
                 </div>
               )}
-              {canManage && m.status === "approved" && !payOnChain && actions?.escrow_locked === false && openReleaseForm === m.position && (
+              {canManage && m.status === "approved" && !payOnChain && !actions?.simulated_payment && actions?.escrow_locked === false && openReleaseForm === m.position && (
                 <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px dashed rgba(46,42,92,.15)" }}>
                   <div className="field" style={{ fontSize: ".82rem" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>

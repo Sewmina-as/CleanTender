@@ -8,7 +8,7 @@ from app.models.user import User
 
 
 def _eligible(user, tender):
-    return user is not None and user.role == "auditor" and user.id != tender.creator_id
+    return user is not None and user.role == "auditor" and getattr(user, "is_active", True) is not False and user.id != tender.creator_id
 
 
 def legacy_id(tender):
@@ -32,7 +32,7 @@ def assign(db: Session, tender: Tender, *, legacy: bool = False) -> int:
             raise AppError(409, "legacy_auditor_unresolved", "This opening predates automatic assignment. An administrator must recover the original auditor account before continuing.")
     else:
         # Lock eligible account rows in stable order to serialize simultaneous assignments.
-        candidates = db.scalars(select(User).where(User.role == "auditor", User.id != tender.creator_id if tender.creator_id is not None else True).order_by(User.id).with_for_update()).all()
+        candidates = db.scalars(select(User).where(User.role == "auditor", User.is_active.is_(True), User.id != tender.creator_id if tender.creator_id is not None else True).order_by(User.id).with_for_update()).all()
         if not candidates:
             raise AppError(409, "no_auditor_available", "No independent auditor account is available. An administrator must provision one in the admin dashboard.")
         loads = dict(db.execute(select(Tender.assigned_auditor_id, func.count(Tender.id)).where(Tender.assigned_auditor_id.in_([u.id for u in candidates]), Tender.status.in_(["draft", "open", "reveal", "awarded"])).group_by(Tender.assigned_auditor_id)).all())
