@@ -28,11 +28,13 @@ def missing_schema(connection):
     return missing
 
 
-def heartbeat(state, failed_steps=0):
+def heartbeat(state, failed_steps=0, *, current_step=None):
     """Atomic replacement prevents the API from reading a partial JSON file."""
     STATE.parent.mkdir(exist_ok=True)
     temp = STATE.with_suffix(f'.{os.getpid()}.tmp')
-    temp.write_text(json.dumps({'state': state, 'at': datetime.now(UTC).isoformat(), 'failed_steps': failed_steps}), encoding='utf-8')
+    from app.services.midnight import last_read_observation
+    temp.write_text(json.dumps({'state': state, 'at': datetime.now(UTC).isoformat(), 'failed_steps': failed_steps,
+                                'current_step': current_step, 'midnight_read': last_read_observation()}), encoding='utf-8')
     temp.replace(STATE)
 
 
@@ -49,3 +51,25 @@ def worker_status(now=None):
         return 'degraded' if item['failed_steps'] else 'recent successful cycle'
     except (OSError, ValueError, KeyError, TypeError):
         return 'not observed'
+
+
+def midnight_status(now=None):
+    """Recent read evidence, not proof that the node/proof server can submit transactions."""
+    if not settings.midnight_mode:
+        return 'not used', 'Midnight is disabled in this profile.'
+    try:
+        item = json.loads(STATE.read_text(encoding='utf-8'))
+        obs = item['midnight_read']
+        moment = now or datetime.now(UTC)
+        age = (moment - datetime.fromisoformat(obs['at'])).total_seconds()
+        stale = max(300, settings.midnight_sync_interval_seconds * 2 + settings.relayer_command_timeout_seconds)
+        if age < -5 or age > stale or item['state'] == 'stopped':
+            return 'read evidence stale', 'Start/check the worker and verify the Midnight services.'
+        status = obs['status']
+        if status == 'failed':
+            return 'last read failed', 'Check WSL, Docker and the indexer. No automatic fund recovery is attempted.'
+        if status == 'read succeeded':
+            return 'recent read succeeded', 'The reader returned a contract. This does not verify proof or transaction submission.'
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    return 'configured — not observed', 'No recent contract read has been recorded.'

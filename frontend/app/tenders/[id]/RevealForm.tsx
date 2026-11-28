@@ -43,7 +43,7 @@ export default function RevealForm({
     setError("");
     const file = e.target.files?.[0];
     if (!file) return;
-    try {const text=await file.text();const r=parseReceipt(text,tenderId);if(!r)throw new Error("That file is not a bid receipt for this tender.");setReceipt(r.version===3?await importReceipt(text):r);}catch(err){setError(err instanceof Error?err.message:"Invalid receipt");}
+    try {if(file.size>64000)throw new Error("Receipt is too large.");const text=await file.text();const r=parseReceipt(text,tenderId);if(!r)throw new Error("That file is not a bid receipt for this tender.");setReceipt(r.version===3?await importReceipt(text):r);}catch(err){setError(err instanceof Error?err.message:"Invalid receipt");}
   }
 
   // Midnight mode: follow the reveal until Midnight has verified it.
@@ -63,7 +63,7 @@ export default function RevealForm({
   }, [receipt, tenderId, router]);
   const revealBusy = chainStatus?.reveal.state === "pending" || chainStatus?.reveal.state === "running";
   useEffect(() => {
-    if (midnight && receipt?.version === 3) checkChain();
+    if (receipt) checkChain();
   }, [midnight, receipt, checkChain]);
   useEffect(() => {
     if (!revealBusy) return;
@@ -125,8 +125,8 @@ export default function RevealForm({
         {midnight ? " is paid to the wallet sealed into it." : " is paid to the payment key hash you enter here."}
       </p>
 
-      {midnight && chainStatus?.revealed ? (
-        <div className="callout ok" role="status"><b>✔ Your bid is revealed and verified on Midnight.</b></div>
+      {chainStatus?.revealed || done ? (
+        <div className="callout ok" role="status"><b>✔ Your bid is revealed and recorded.</b></div>
       ) : midnight && revealBusy ? (
         <div className="callout info" role="status">
           <b>⏳ Revealing on Midnight…</b> Midnight checks your price against your sealed bid. About 1–2 minutes;

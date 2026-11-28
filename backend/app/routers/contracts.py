@@ -1,5 +1,5 @@
 """Restricted post-award collaboration and user-specific outcomes."""
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from hashlib import sha256
 from pathlib import PurePath
 from typing import Annotated
@@ -9,6 +9,7 @@ from fastapi.responses import Response
 from pydantic import BaseModel, Field, ConfigDict
 from sqlalchemy import select
 from sqlalchemy.orm import Session
+from app.core.security import public_tender_clause, is_private_tender
 from app.core.errors import AppError, NotFoundError
 from app.core.security import Principal, get_principal, require_roles
 from app.db.session import get_db
@@ -179,7 +180,12 @@ def alerts(db:Db,who:Who):
         now=datetime.now(UTC)
         for b,t in db.execute(select(BidIndex,Tender).join(Tender,Tender.id==BidIndex.tender_id).where(BidIndex.vendor_id==who.user_id)):
             if t.status in ('open','reveal') and to_utc(t.bidding_end)<=now<to_utc(t.reveal_end) and b.revealed_amount is None:
-                add(t,'Reveal your bid',t.title+' · deadline '+t.reveal_end.isoformat(),f'/tenders/{t.id}#tender-actions')
+                from app.routers.workspace import own_bid_state
+                if own_bid_state(db,b,t,now) in ('reveal required','reveal failed'):
+                    from app.core.config import settings
+                    from app.services import midnight_jobs
+                    deadline=to_utc(t.reveal_end)-(midnight_jobs.cutoff() if settings.midnight_mode else timedelta(0))
+                    add(t,'Reveal your bid',t.title+' · deadline '+deadline.isoformat(),f'/tenders/{t.id}#tender-actions')
             elif t.status in ('awarded','completed'):
                 if t.winning_vendor_id==who.user_id and b.bidder_key==t.winner_bidder_key: add(t,'Award recorded',t.title,f'/contracts/{t.id}')
                 elif t.winner_bidder_key and t.winner_bidder_key!=b.bidder_key: add(t,'Bid not selected',t.title,f'/tenders/{t.id}')
@@ -193,4 +199,11 @@ def alerts(db:Db,who:Who):
             if who.role=='auditor' and m.status=='approved' and not m.auditor_approved_at: add(t,'Independent review required',f'{t.title} · milestone {m.position+1}',f'/contracts/{t.id}')
             if who.role=='vendor' and m.status=='pending' and latest and latest.status=='returned': add(t,'Delivery returned for changes',f'{t.title} · milestone {m.position+1}',f'/contracts/{t.id}',str(latest.id))
         if who.role=='admin' and db.scalar(select(ContractIssue.id).where(ContractIssue.tender_id==t.id,ContractIssue.status=='open').limit(1)): add(t,'Open contract concern',t.title,f'/contracts/{t.id}')
+    from app.models.apex import TenderQuestion
+    if who.role == 'buyer':
+        for t in db.scalars(select(Tender).where(Tender.creator_id==who.user_id,Tender.status=='open',Tender.bidding_end>datetime.now(UTC),Tender.id.in_(select(TenderQuestion.tender_id).where(TenderQuestion.answer.is_(None))))):
+            add(t,'Supplier clarification pending',t.title,f'/tenders/{t.id}#clarifications')
+    elif who.role == 'vendor':
+        for q,t in db.execute(select(TenderQuestion,Tender).join(Tender,Tender.id==TenderQuestion.tender_id).where(TenderQuestion.author_id==who.user_id,TenderQuestion.answered_at.is_not(None),public_tender_clause())):
+            add(t,'Clarification answered',t.title,f'/tenders/{t.id}#clarification-{q.id}',str(q.id))
     return result

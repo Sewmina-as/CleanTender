@@ -108,7 +108,7 @@ export const listTenders = (filters: { creatorId?: number; assignedAuditorId?:nu
 };
 export const getTender = (id: number) => request<Tender>(`/tenders/${id}`);
 export const listMilestones = (id: number) => request<Milestone[]>(`/tenders/${id}/milestones`);
-export const listBids = (id: number) => request<Bid[]>(`/tenders/${id}/bids`);
+export const listBids = (id: number, offset=0, limit=50) => request<Bid[]>(`/tenders/${id}/bids?offset=${offset}&limit=${limit}`);
 export const listDocuments = (id: number) => request<TenderDocument[]>(`/tenders/${id}/documents`);
 export const createTender = (data: NewTender) =>
   request<Tender>("/tenders", { method: "POST", body: JSON.stringify(data) });

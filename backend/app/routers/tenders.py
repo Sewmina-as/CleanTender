@@ -6,6 +6,7 @@ from sqlalchemy import select, or_, and_
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
+from app.core.security import public_tender_clause, is_private_tender
 from app.core.errors import AppError
 from app.core.security import Principal, ensure_can_manage, ensure_can_view, get_principal, require_buyer
 from app.db.session import get_db
@@ -59,9 +60,9 @@ def list_tenders(
         stmt = stmt.where(Tender.creator_id == creator_id)
     elif not (include_drafts and who.role == "admin"):
         # The public list shows published tenders only; drafts appear under the buyer's own list.
-        stmt = stmt.where(Tender.status != "draft")
+        stmt = stmt.where(public_tender_clause())
     if creator_id is not None and not (who.role == "admin" or (who.role == "buyer" and who.user_id == creator_id)):
-        stmt = stmt.where(Tender.status != "draft")
+        stmt = stmt.where(public_tender_clause())
     if assigned_auditor_id is not None:
         if who.role != "admin" and not (who.role == "auditor" and who.user_id == assigned_auditor_id):
             raise AppError(403,"forbidden","Only your own audit assignments are available.")
@@ -124,13 +125,13 @@ def publish_tender(tender_id: int, body: PublishRequest, db: DbSession, who: Buy
 @router.post("/{tender_id}/cancel", response_model=TenderDetail)
 def cancel_tender(tender_id: int, db: DbSession, who: Buyer) -> Tender:
     _owned(db, tender_id, who)
-    tender = lifecycle.get_tender(db, tender_id)
+    tender = lifecycle.get_tender(db, tender_id, lock=True)
     locked = tender.status in ("open", "reveal") and chain_actions.escrow_is_real(db, tender)
     return lifecycle.cancel(db, tender_id, escrow_locked=locked)
 
 
 def _open_state(state: auto_open.OpenState) -> dict[str, object]:
-    return {"state": state.state, "error": state.error, "since": state.since}
+    return {"state": state.state, "error": "Opening requires operator reconciliation. Inspect service logs before retrying." if state.error else None, "since": state.since}
 
 
 @router.get("/{tender_id}/auto-open")
@@ -149,7 +150,9 @@ def auto_open_start(tender_id: int, db: DbSession, who: Buyer) -> dict[str, obje
 
 
 def _action(state: chain_actions.ActionState) -> dict[str, object]:
-    return {"state": state.state, "error": state.error, "position": state.position}
+    # Command output may contain paths, service configuration and private diagnostics.
+    message = "Transaction outcome requires operator reconciliation. Do not retry blindly." if state.error else None
+    return {"state": state.state, "error": message, "position": state.position}
 
 
 @router.get("/{tender_id}/actions")
@@ -162,7 +165,7 @@ def tender_actions(tender_id: int, db: DbSession, who: Viewer) -> dict[str, obje
         "can_audit": who.role == "auditor" and auditor_assignment.can_audit(tender, who.user_id),
         "escrow_locked": chain_actions.escrow_is_real(db, tender),
         "no_winner": chain_actions.no_winner(db, tender),
-        "revealed_bids": chain_actions.revealed_count(db, tender_id),
+        "revealed_bids": chain_actions.revealed_count(db, tender_id) if datetime.now(UTC) >= lifecycle.to_utc(tender.bidding_end) else 0,
         "refund_enabled": chain_actions.enabled("refund"),
         "release_enabled": chain_actions.enabled("release"),
         "simulated_payment": settings.profile == "test" and is_simulated(db,tender),

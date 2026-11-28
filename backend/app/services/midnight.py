@@ -15,12 +15,14 @@ import logging
 import os
 import re
 import tempfile
+from datetime import UTC, datetime
+from threading import Lock
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.core.config import settings
-from app.core.process import CommandFailedToStart, CommandTimeout, build_argv, run_command
+from app.core.process import CommandFailedToStart, CommandTimeout, build_argv, run_command, safe_diagnostic
 
 logger = logging.getLogger(__name__)
 
@@ -93,6 +95,12 @@ def _workdir() -> str | None:
     return settings.relayer_read_workdir or settings.relayer_workdir or None
 
 
+def stdout_reader_configured() -> bool:
+    """The supplied WSL reader uses stdout, not a shared legacy output file."""
+    template = settings.relayer_read_command
+    return bool(re.search(r"\bbash\s+-[il]*c\b", template)) and "{out}" not in template
+
+
 def _invoke(contract_address: str) -> tuple[int, dict[str, object] | None, str]:
     """Run the reader once. Returns (exit code, parsed JSON or None, stderr tail)."""
     if not _HEX64.match(contract_address):
@@ -123,20 +131,32 @@ def _invoke(contract_address: str) -> tuple[int, dict[str, object] | None, str]:
             raise MidnightReadError(str(exc)) from exc
         # A stale file from an earlier run must never be mistaken for a fresh answer.
         if legacy_file is not None and legacy_file.exists():
-            legacy_file.unlink()
+            try:
+                legacy_file.unlink()
+            except OSError as exc:
+                raise MidnightReadError("Could not clear the previous reader output file") from exc
         try:
             result = run_command(argv, settings.relayer_command_timeout_seconds, workdir)
         except (CommandTimeout, CommandFailedToStart) as exc:
             raise MidnightReadError(str(exc)) from exc
 
+        tail = safe_diagnostic(result.stderr or result.stdout).strip()
+        # Keep the start of the diagnostic (connection target/error) as well as the tail.
+        if len(tail) > 440:
+            tail = tail[:210] + " … " + tail[-210:]
+        if result.returncode not in (0, 2, 3):
+            return result.returncode, None, tail or "no diagnostic output"
         data: dict[str, object] | None = None
-        if os.path.exists(out_path):
-            data = _extract_json(Path(out_path).read_text(encoding="utf-8"))
-        if data is None:
-            data = _extract_json(result.stdout)
-        if data is None and legacy_file is not None and legacy_file.exists():
-            data = _extract_json(legacy_file.read_text(encoding="utf-8"))
-    return result.returncode, data, (result.stderr or result.stdout).strip()[-300:]
+        try:
+            if os.path.exists(out_path):
+                data = _extract_json(Path(out_path).read_text(encoding="utf-8-sig"))
+            if data is None:
+                data = _extract_json(result.stdout)
+            if data is None and legacy_file is not None and legacy_file.exists():
+                data = _extract_json(legacy_file.read_text(encoding="utf-8-sig"))
+        except (OSError, UnicodeError) as exc:
+            raise MidnightReadError("Could not read the reader output file") from exc
+    return result.returncode, data, tail
 
 
 def _parse(data: dict[str, object] | None, contract_address: str) -> WinnerInfo:
@@ -151,12 +171,33 @@ def _parse(data: dict[str, object] | None, contract_address: str) -> WinnerInfo:
     return info
 
 
+_observation_lock = Lock()
+_last_read: dict[str, str] = {}
+
+
+def last_read_observation() -> dict[str, str]:
+    """Process-local, non-sensitive evidence for the worker heartbeat."""
+    with _observation_lock:
+        return dict(_last_read)
+
+
+def _observe_read(status: str) -> None:
+    with _observation_lock:
+        _last_read.update(status=status, at=datetime.now(UTC).isoformat())
+
+
 def read_state(contract_address: str) -> WinnerInfo:
     """Current public state, whether or not the reveal window has closed. Used to sync bids."""
-    code, data, tail = _invoke(contract_address)
-    if code not in (0, 2, 3):
-        raise MidnightReadError(f"reader exited with code {code}: {tail}")
-    return _parse(data, contract_address)
+    try:
+        code, data, tail = _invoke(contract_address)
+        if code not in (0, 2, 3):
+            raise MidnightReadError(f"reader exited with code {code}: {tail}")
+        info = _parse(data, contract_address)
+    except MidnightReadError:
+        _observe_read("failed")
+        raise
+    _observe_read("read succeeded")
+    return info
 
 
 def read_winner(contract_address: str) -> WinnerInfo:

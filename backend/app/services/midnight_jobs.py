@@ -21,7 +21,7 @@ from sqlalchemy import select
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
-from app.core.process import CommandFailedToStart, build_argv
+from app.core.process import CommandFailedToStart, build_argv, read_diagnostic_log, safe_diagnostic
 from app.models.bid_index import BidIndex
 from app.models.midnight_job import MidnightJob
 from app.models.tender import Tender
@@ -65,8 +65,7 @@ _current: _Run | None = None
 
 def _output(path: str) -> str:
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            lines = [ln.rstrip() for ln in fh if ln.strip() and "ExperimentalWarning" not in ln
+        lines = [ln.rstrip() for ln in safe_diagnostic(read_diagnostic_log(path)).splitlines() if ln.strip() and "ExperimentalWarning" not in ln
                      and "trace-warnings" not in ln and "job control" not in ln
                      and "terminal process group" not in ln]
         return "\n".join(lines[-6:])
@@ -118,7 +117,7 @@ def _finish(db: Session, run: _Run, code: int | None, timed_out: bool) -> None:
             import re
             out = re.sub(re.escape(secret), "[redacted]", out, flags=re.IGNORECASE)
         out = "Check the worker and Midnight network configuration."
-    job.last_error = f"Midnight {job.kind} {reason}.\n{out}"[-600:]
+    job.last_error = safe_diagnostic(f"Midnight {job.kind} {reason}.\n{out}")[-600:]
     retry_at = datetime.now(UTC) + RETRY_AFTER
     if job.attempts < MAX_ATTEMPTS and tender is not None and retry_at < _deadline(tender, job):
         job.status = "pending"
@@ -189,7 +188,7 @@ def step(db: Session) -> None:
     try:
         argv = build_argv(template, values)
     except CommandFailedToStart as exc:
-        job.status, job.last_error = "failed", str(exc)
+        job.status, job.last_error = "failed", safe_diagnostic(str(exc))
         job.payload = {}
         db.commit()
         return

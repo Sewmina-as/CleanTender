@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, StringConstraints
 from sqlalchemy import select, delete, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
+from app.core.security import public_tender_clause, is_private_tender
 from app.core.errors import AppError
 from app.core.security import Principal, get_principal, require_roles, ensure_can_view
 from app.db.session import get_db
@@ -44,7 +45,7 @@ def account(who):
 def published(db, tender_id, who, *, lock=False):
     tender = get_tender(db,tender_id,lock=lock)
     ensure_can_view(who,tender)
-    if tender.status == 'draft':
+    if is_private_tender(tender):
         raise AppError(409,'not_published','Available after publication.')
     return tender
 
@@ -56,13 +57,21 @@ def before_deadline(tender):
 
 @router.get('/public/tender-categories')
 def categories(db: Db):
-    return [{'name':name,'count':count} for name,count in db.execute(select(Tender.category,func.count(Tender.id)).where(Tender.status!='draft').group_by(Tender.category).order_by(Tender.category))]
+    return [{'name':name,'count':count} for name,count in db.execute(select(Tender.category,func.count(Tender.id)).where(public_tender_clause()).group_by(Tender.category).order_by(Tender.category))]
 
 
 @router.get('/tenders/{tender_id}/clarifications', response_model=list[QuestionOut])
 def questions(tender_id:int,db:Db,who:Viewer,offset:int=Query(0,ge=0),limit:int=Query(50,ge=1,le=100)):
     published(db,tender_id,who)
     return list(db.scalars(select(TenderQuestion).where(TenderQuestion.tender_id==tender_id).order_by(TenderQuestion.id.desc()).offset(offset).limit(limit)))
+
+
+@router.get('/tenders/{tender_id}/clarifications/{question_id}', response_model=QuestionOut)
+def question_detail(tender_id:int,question_id:int,db:Db,who:Viewer):
+    published(db,tender_id,who)
+    item=db.scalar(select(TenderQuestion).where(TenderQuestion.tender_id==tender_id,TenderQuestion.id==question_id))
+    if item is None: raise AppError(404,'not_found','Question not found.')
+    return item
 
 
 @router.post('/tenders/{tender_id}/clarifications', response_model=QuestionOut,status_code=201)
@@ -93,7 +102,7 @@ def answer(tender_id:int,question_id:int,body:TextBody,db:Db,who:Buyer):
 
 @router.get('/my/bookmarks',response_model=list[TenderOut])
 def bookmarks(db:Db,who:Member,offset:int=Query(0,ge=0),limit:int=Query(24,ge=1,le=100)):
-    return list(db.scalars(select(Tender).join(TenderBookmark,Tender.id==TenderBookmark.tender_id).where(TenderBookmark.user_id==account(who),Tender.status!='draft').order_by(TenderBookmark.created_at.desc(),Tender.id.desc()).offset(offset).limit(limit)))
+    return list(db.scalars(select(Tender).join(TenderBookmark,Tender.id==TenderBookmark.tender_id).where(TenderBookmark.user_id==account(who),public_tender_clause()).order_by(TenderBookmark.created_at.desc(),Tender.id.desc()).offset(offset).limit(limit)))
 
 
 @router.get('/my/bookmarks/{tender_id}')

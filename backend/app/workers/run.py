@@ -29,6 +29,7 @@ from app.models.tender import Tender
 from app.services import auto_open, cardano, chain_actions, midnight_jobs, chain_sync, midnight, midnight_sync, relayer
 from app.services import tender_lifecycle as lifecycle
 from app.services import readiness
+from app.services.bid_poll import BidPoller
 
 log = logging.getLogger("worker")
 
@@ -90,31 +91,12 @@ def step_sync_milestones(db: Session) -> None:
             log.exception("tender %s: milestone sync failed", tender.id)
 
 
-_last_bid_sync: dict[int, float] = {}
+_bid_poller = BidPoller()
 
 
 def step_sync_midnight_bids(db: Session) -> None:
-    """Midnight mode: keep the bid list on the tender page in step with the ledger."""
-    if not settings.midnight_mode:
-        return
-    now = time.monotonic()
-    interval = max(settings.midnight_sync_interval_seconds, settings.worker_interval_seconds)
-    tenders = db.scalars(
-        select(Tender).where(
-            Tender.status.in_(("open", "reveal")), Tender.midnight_contract.is_not(None)
-        )
-    ).all()
-    for tender in tenders:
-        if now - _last_bid_sync.get(tender.id, -1e9) < interval:
-            continue
-        _last_bid_sync[tender.id] = now
-        try:
-            actions = midnight_sync.sync_tender(db, tender)
-            if actions:
-                log.info("tender %s: midnight bids %s", tender.id, ", ".join(actions))
-        except midnight.MidnightReadError as exc:
-            db.rollback()
-            log.warning("tender %s: could not read Midnight: %s", tender.id, exc)
+    """Collect completed reads and schedule at most one optional read without blocking WSL stdout mode."""
+    _bid_poller.tick(db, allow_start=not (auto_open.active() or chain_actions.active() or midnight_jobs.active()))
 
 
 def step_auto_open(db: Session) -> None:
@@ -166,9 +148,9 @@ STEPS = (
     step_auto_payments,
     step_chain_actions,
     step_open_to_reveal,
-    step_sync_midnight_bids,
     step_create_jobs,
     step_run_jobs,
+    step_sync_midnight_bids,
     step_sync_milestones,
     step_notifications,
 )
@@ -179,10 +161,13 @@ def step_simulate_awards(db):
     award_due(db)
 
 
-def run_once() -> int:
+def run_once(*, report_progress: bool = False) -> int:
     """One pass of every step. Each step has its own session, so one failure cannot block the rest."""
     failed = 0
     for step in ((step_open_to_reveal, step_simulate_awards, step_notifications) if settings.profile == "test" else STEPS):
+        started = time.monotonic()
+        if report_progress:
+            readiness.heartbeat("running", failed, current_step=step.__name__)
         with SessionLocal() as db:
             try:
                 step(db)
@@ -190,6 +175,10 @@ def run_once() -> int:
                 db.rollback()
                 failed += 1
                 log.exception("worker step %s failed", step.__name__)
+            finally:
+                elapsed = time.monotonic() - started
+                if elapsed >= 5:
+                    log.info("worker step %s took %.1fs", step.__name__, elapsed)
     return failed
 
 
@@ -223,12 +212,13 @@ def _run_forever() -> None:
     try:
         while True:
             readiness.heartbeat("running")
-            failed = run_once()
+            failed = run_once(report_progress=True)
             readiness.heartbeat("idle", failed)
             time.sleep(settings.worker_interval_seconds)
     except KeyboardInterrupt:
         log.info("worker stopped")
     finally:
+        _bid_poller.close()
         readiness.heartbeat("stopped")
 
 

@@ -27,12 +27,12 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.errors import AppError
-from app.core.process import CommandFailedToStart, CommandTimeout, build_argv, run_command
+from app.core.process import CommandFailedToStart, CommandTimeout, build_argv, run_command, safe_diagnostic
 from app.models.bid_index import BidIndex
 from app.models.midnight_job import MidnightJob
 from app.models.relay_job import RelayJob
 from app.models.tender import Tender
-from app.services import midnight, midnight_sync, chain_actions, settlement
+from app.services import midnight, midnight_sync, chain_actions, settlement, cardano
 from app.services.chain_events import record_event
 from app.services.tender_lifecycle import get_tender, transition
 
@@ -41,7 +41,7 @@ logger = logging.getLogger(__name__)
 _HEX56 = re.compile(r"^[0-9a-fA-F]{56}$")
 _TX_LINE = re.compile(r"Transaction hash:\s*([0-9a-fA-F]{64})\s*$", re.MULTILINE)
 MAX_BACKOFF_SECONDS = 3600
-RELAYER_BATCH_SIZE = 5
+RELAYER_BATCH_SIZE = 1
 RELAYER_BACKOFF_SECONDS = 30
 
 
@@ -125,15 +125,32 @@ def enqueue_due_jobs(db: Session, now: datetime | None = None) -> list[int]:
     return created
 
 
-def queue_job_for_admin(db: Session, tender_id: int, now: datetime | None = None) -> RelayJob:
+def queue_job_for_admin(db: Session, tender_id: int, now: datetime | None = None, *, reconciled: bool = False) -> RelayJob:
     now = now or _now()
     tender = get_tender(db, tender_id, lock=True)
     if tender.status != "reveal":
         raise AppError(409, "illegal_transition", f"Cannot relay a tender that is {tender.status}")
-    if now < tender.reveal_end:
+    from app.schemas.common import to_utc
+    if now < to_utc(tender.reveal_end):
         raise AppError(409, "reveal_open", "The reveal window has not closed yet")
     if not tender.midnight_contract or not tender.escrow_tx:
         raise AppError(409, "not_published", "Tender has no escrow_tx / midnight_contract")
+    previous = db.scalars(select(RelayJob).where(RelayJob.tender_id == tender_id).order_by(RelayJob.id.desc())).all()
+    live = next((job for job in previous if job.status != "failed"), None)
+    if live is not None:
+        db.commit()
+        return live
+    if previous:
+        # Never infer safety from a generic failure or an interrupted legacy job.
+        # The operator must also rule out an unindexed/pending submission.
+        if not reconciled:
+            raise AppError(409, "reconciliation_required", "Check Cardano for any prior award, including pending submissions, and explicitly confirm reconciliation before queueing again.")
+        try:
+            unspent = cardano.original_escrow_unspent(tender.escrow_tx)
+        except (cardano.CardanoError, ValueError, TypeError, AttributeError) as exc:
+            raise AppError(409, "escrow_unverified", "Cannot verify that the original escrow is unspent. Do not retry until the chain is reconciled.") from exc
+        if not unspent:
+            raise AppError(409, "escrow_spent", "The original escrow has already been consumed. Reconcile the existing transaction; do not submit another award.")
     job = create_job(db, tender_id, now)
     db.commit()
     return job
@@ -339,7 +356,7 @@ def _backoff(attempts: int) -> timedelta:
 
 
 def _short(message: str) -> str:
-    return message[:500]
+    return safe_diagnostic(message)[:500]
 
 
 def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None:
@@ -362,6 +379,8 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
         refund_attempt: bool = False,
         retry_in: timedelta | None = None,
     ) -> None:
+        # Discard failed/uncommitted read-side work before persisting a recovery state.
+        db.rollback()
         j = db.get(RelayJob, job_id, populate_existing=True)
         assert j is not None
         j.status = status
@@ -369,7 +388,7 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
         if refund_attempt:
             j.attempts = max(j.attempts - 1, 0)
         if retry_in is not None:
-            j.next_attempt_at = now + retry_in
+            j.next_attempt_at = max(now, _now()) + retry_in
         db.commit()
 
     if not contract or not escrow_tx:
@@ -409,14 +428,15 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
         logger.error("relay job %s ambiguous, needs a human: %s", job_id, exc)
         return Outcome(job_id, tender_id, "failed", str(exc))
     except TransientRelayError as exc:
+        db.rollback()
         j = db.get(RelayJob, job_id, populate_existing=True)
         assert j is not None
         attempts = j.attempts
         if attempts >= settings.relayer_max_attempts:
-            finish("failed", f"gave up after {attempts} attempts: {exc}")
+            finish("failed", f"Pre-submit failure; no relay transaction sent on this attempt. Gave up after {attempts} attempts: {exc}")
             logger.error("relay job %s gave up after %s attempts", job_id, attempts)
             return Outcome(job_id, tender_id, "failed", str(exc))
-        finish("pending", str(exc), retry_in=_backoff(attempts))
+        finish("pending", f"Pre-submit failure: {exc}", retry_in=_backoff(attempts))
         logger.warning("relay job %s attempt %s failed, will retry", job_id, attempts)
         return Outcome(job_id, tender_id, "retry", str(exc))
     except Exception as exc:  # never leave a job stuck in `running`
@@ -456,7 +476,7 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
         event_type="winner_relayed",
         tender_id=tender_id,
         tx_hash=tx_hash,
-        payload={"job_id": job_id, "winning_bid": bid, "winner_payout_key": payout, "original_plan": original_plan, "effective_plan": effective_plan, "budget_surplus": tender.budget_lovelace - bid},
+        payload={"job_id": job_id, "verified_by": "midnight" if settings.midnight_mode else "database", "winning_bid": bid, "winner_payout_key": payout, "original_plan": original_plan, "effective_plan": effective_plan, "budget_surplus": tender.budget_lovelace - bid},
     )
     db.commit()
     logger.info("tender %s awarded via relay job %s", tender_id, job_id)

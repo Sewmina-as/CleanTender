@@ -42,6 +42,20 @@ def _get(path: str) -> dict | None:
         raise CardanoError(f"Could not reach Blockfrost: {exc}")
 
 
+def original_escrow_unspent(escrow_tx: str) -> bool:
+    """Read-only recovery guard. Unknown/absent indexer evidence must not permit a retry."""
+    import re
+    if not re.fullmatch(r"[0-9a-fA-F]{64}", escrow_tx):
+        raise CardanoError("Invalid escrow reference")
+    data = _get(f"/txs/{escrow_tx}/utxos")
+    if not isinstance(data, dict):
+        raise CardanoError("Original escrow transaction is not indexed")
+    outputs = [o for o in data.get("outputs", []) if o.get("inline_datum")]
+    if len(outputs) != 1 or "consumed_by_tx" not in outputs[0]:
+        raise CardanoError("Original escrow consumption state is unknown")
+    return outputs[0]["consumed_by_tx"] is None
+
+
 # ----------------------------------------------------------------------------- CBOR / datum
 
 _BREAK = object()

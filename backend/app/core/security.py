@@ -17,7 +17,7 @@ from typing import Annotated, Literal
 
 from fastapi import Depends, Header
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
-from sqlalchemy import select
+from sqlalchemy import select, and_, or_, func
 from sqlalchemy.orm import Session
 
 from app.core.config import settings
@@ -205,7 +205,19 @@ require_vendor = require_roles("vendor", "admin")
 require_auditor = require_roles("auditor", "admin")
 
 
+def is_private_tender(tender) -> bool:
+    # A cancelled draft never became public. Missing historical publication references
+    # are treated conservatively as private rather than leaking unpublished terms.
+    return tender.status == 'draft' or (tender.status == 'cancelled' and not (tender.escrow_tx or tender.midnight_contract))
+
+
+def public_tender_clause():
+    from app.models.tender import Tender
+    return and_(Tender.status != 'draft', or_(Tender.status != 'cancelled',
+        func.coalesce(Tender.escrow_tx, '') != '', func.coalesce(Tender.midnight_contract, '') != ''))
+
+
 def ensure_can_view(principal: Principal, tender) -> None:
-    """Drafts are private until publication."""
-    if tender.status == "draft":
+    """Drafts and cancelled unpublished tenders remain private."""
+    if is_private_tender(tender):
         ensure_can_manage(principal, tender.creator_id)

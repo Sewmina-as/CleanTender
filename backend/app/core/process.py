@@ -1,6 +1,9 @@
 """Run an external command safely: argument list, no shell, timeout, captured output."""
 
+import codecs
 import logging
+import time
+from pathlib import Path
 import shlex
 import subprocess
 from dataclasses import dataclass
@@ -51,16 +54,49 @@ def build_argv(
     return argv
 
 
+def decode_output(data: bytes | None) -> str:
+    """WSL service errors can be UTF-16LE even when Linux stdout is UTF-8.
+
+    Decode streams separately. Do not remove arbitrary NULs from machine-readable
+    protocol output: only diagnostics are sanitized before persistence.
+    """
+    if not data:
+        return ""
+    if data.startswith((codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)):
+        return data.decode("utf-16", errors="replace")
+    if data.startswith(codecs.BOM_UTF8):
+        return data.decode("utf-8-sig", errors="replace")
+    # BOM-less UTF-16 ASCII-heavy diagnostics have NULs in one byte lane.
+    if len(data) >= 4:
+        even, odd = data[::2], data[1::2]
+        e, o = even.count(0) / len(even), odd.count(0) / len(odd)
+        if o >= 0.5 and e <= 0.1:
+            return data.decode("utf-16-le", errors="replace")
+        if e >= 0.5 and o <= 0.1:
+            return data.decode("utf-16-be", errors="replace")
+    return data.decode("utf-8", errors="replace")
+
+
+def safe_diagnostic(message: str) -> str:
+    """PostgreSQL TEXT and JSONB reject NULs; avoid invalid Unicode surrogates too."""
+    return message.replace("\x00", "").encode("utf-8", errors="replace").decode("utf-8")
+
+
+def read_diagnostic_log(path: str) -> str:
+    """Decode redirected command logs, including Windows/WSL failure output."""
+    return decode_output(Path(path).read_bytes())
+
+
 def run_command(argv: list[str], timeout: float, cwd: str | None = None) -> CommandResult:
     from app.core.config import settings
     if settings.profile == "test":
         raise CommandFailedToStart("External chain commands are disabled in the test profile")
     logger.info("running command %s", argv[0] if argv else "?")  # executable only, never args
+    started = time.monotonic()
     try:
         proc = subprocess.run(  # noqa: S603  (argument list, shell=False)
             argv,
             capture_output=True,
-            text=True,
             timeout=timeout,
             check=False,
             shell=False,
@@ -70,4 +106,6 @@ def run_command(argv: list[str], timeout: float, cwd: str | None = None) -> Comm
         raise CommandTimeout(f"command timed out after {timeout}s") from exc
     except OSError as exc:
         raise CommandFailedToStart(f"could not start command: {type(exc).__name__}") from exc
-    return CommandResult(proc.returncode, proc.stdout or "", proc.stderr or "")
+    finally:
+        logger.info("command %s finished after %.1fs", argv[0] if argv else "?", time.monotonic() - started)
+    return CommandResult(proc.returncode, decode_output(proc.stdout), decode_output(proc.stderr))

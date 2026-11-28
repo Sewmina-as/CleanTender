@@ -90,7 +90,9 @@ export default function CancelPanel({
                   <pre style={{ whiteSpace: "pre-wrap", margin: "6px 0 0", fontSize: ".76rem" }}>{refund.error}</pre>
                 </div>
               )}
-              {needsRefund && !actions.refund_enabled ? (
+              {refund.state === "failed" ? (
+                <p className="callout info">Ask the platform operator to reconcile the recorded transaction before retrying. No new refund will be submitted from this screen.</p>
+              ) : needsRefund && !actions.refund_enabled ? (
                 <div className="callout info">
                   Refunds from the website are not set up. Run <code>node --experimental-wasm-modules refund.mjs &lt;escrow_tx&gt;</code> in
                   blockchain/scripts, or ask an admin to set REFUND_COMMAND.
@@ -105,7 +107,7 @@ export default function CancelPanel({
                 </div>
               ) : (
                 <button className="btn btn-sm" type="button" style={{ marginTop: 16 }} onClick={() => setConfirming(true)}>
-                  {refund.state === "failed" ? "Try again" : needsRefund ? "Cancel & refund" : "Cancel tender"}
+                  {needsRefund ? "Cancel & refund" : "Cancel tender"}
                 </button>
               )}
             </>

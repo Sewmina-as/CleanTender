@@ -44,7 +44,7 @@ def award_due(db,now=None):
         if t.status!='reveal' or to_utc(t.reveal_end)>now or not is_simulated(db,t) or t.escrow_version!=2:
             db.rollback();continue
         plan=[m.amount_lovelace for m in t.milestones]
-        bids=db.scalars(select(BidIndex).where(BidIndex.tender_id==tid,BidIndex.identity_reveal_verified.is_(True),BidIndex.revealed_at>=t.bidding_end,BidIndex.revealed_at<t.reveal_end,BidIndex.revealed_amount>=settlement.minimum_bid(plan),BidIndex.revealed_amount<=t.budget_lovelace,BidIndex.payout_key.is_not(None)).order_by(BidIndex.revealed_amount,BidIndex.placed_at,BidIndex.id)).all()
+        bids=db.scalars(select(BidIndex).where(BidIndex.tender_id==tid,BidIndex.identity_reveal_verified.is_(True),BidIndex.revealed_at>=t.bidding_end,BidIndex.revealed_at<t.reveal_end,BidIndex.revealed_amount>=settlement.minimum_bid(plan),BidIndex.revealed_amount<=t.budget_lovelace,BidIndex.payout_key.is_not(None)).order_by(BidIndex.revealed_amount,BidIndex.revealed_at,BidIndex.id)).all()
         if not bids:
             lifecycle.transition(t,'cancelled')
             record_event(db,chain='cardano',event_type='simulated_no_winner',tender_id=tid,tx_hash=None,payload={'simulated':True})

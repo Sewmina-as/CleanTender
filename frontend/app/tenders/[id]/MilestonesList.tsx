@@ -210,7 +210,7 @@ export default function MilestonesList({
                       <button
                         type="button"
                         className="btn btn-sm"
-                        disabled={Boolean(actions?.payment_plan_mismatch || (release && (release.state === "queued" || release.state === "running")))}
+                        disabled={Boolean(actions?.payment_plan_mismatch || (release && (release.state === "queued" || release.state === "running" || release.state === "failed")) || (m.position > 0 && milestones.find(previous => previous.position === m.position - 1)?.status !== "released"))}
                         onClick={() => payMilestone(m.position)}
                         style={{ padding: "6px 14px", fontSize: ".7rem", background: "linear-gradient(135deg, #10b981, #059669)" }}
                       >

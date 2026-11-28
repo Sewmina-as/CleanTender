@@ -23,7 +23,7 @@ if (-not (Test-Path "$Root\backend\.env")) {
 Push-Location "$Root\blockchain"
 try { Run-Checked { npm.cmd ci }; Run-Checked { npm.cmd test } } finally { Pop-Location }
 Push-Location "$Root\frontend"
-try { Run-Checked { npm.cmd ci }; if (-not $SkipFrontendBuild) { Run-Checked { npm.cmd run build } } } finally { Pop-Location }
+try { Run-Checked { node install-3d.cjs }; if (-not $SkipFrontendBuild) { Run-Checked { npm.cmd run build } } } finally { Pop-Location }
 Push-Location "$Root\blockchain\escrow-v2"
 try {
     if (Get-Command aiken -ErrorAction SilentlyContinue) {

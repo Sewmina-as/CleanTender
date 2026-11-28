@@ -21,6 +21,7 @@ foreach ($port in @(8000,8001,8002,3000,3001,3002)) {
 $Python = "$Root\backend\.venv\Scripts\python.exe"
 
 if (-not (Test-Path $Python)) { throw 'Run install-windows.ps1 first.' }
+if (-not (Test-Path "$Root\frontend\node_modules\three\package.json") -or -not (Test-Path "$Root\frontend\node_modules\@types\three\package.json")) { throw 'Missing Three.js dependencies. Run: node frontend/install-3d.cjs' }
 Push-Location "$Root\backend"
 try {
     & $Python apply_migrations.py

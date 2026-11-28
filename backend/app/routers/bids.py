@@ -3,7 +3,7 @@ from datetime import UTC, datetime
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, status
-from sqlalchemy import select
+from sqlalchemy import select, func
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
@@ -39,7 +39,8 @@ def _public_bid(bid: BidIndex, tender, now: datetime) -> BidOut:
     item = BidOut.model_validate(bid)
     if (now < to_utc(tender.bidding_end) or item.revealed_at is None
             or to_utc(item.revealed_at) < to_utc(tender.bidding_end)
-            or item.revealed_amount is None or item.revealed_amount <= 0):
+            or to_utc(item.revealed_at) > now
+            or item.revealed_amount is None or not 0 < item.revealed_amount <= tender.budget_lovelace):
         item.revealed_amount = None
         item.revealed_at = None
         item.payout_key = None
@@ -79,6 +80,18 @@ def list_bids(
         .offset(offset)
     )
     return [_public_bid(bid, tender, _now()) for bid in db.scalars(stmt).all()]
+
+
+@router.get("/tenders/{tender_id}/bid-summary")
+def bid_summary(tender_id: int, db: Annotated[Session, Depends(get_db)], who: Annotated[Principal, Depends(get_principal)]):
+    tender=lifecycle.get_tender(db,tender_id)
+    ensure_can_view(who,tender)
+    now=_now()
+    total=db.scalar(select(func.count(BidIndex.id)).where(BidIndex.tender_id==tender_id)) or 0
+    revealed=0
+    if now>=to_utc(tender.bidding_end):
+        revealed=db.scalar(select(func.count(BidIndex.id)).where(BidIndex.tender_id==tender_id,BidIndex.revealed_at>=tender.bidding_end,BidIndex.revealed_at<=now,BidIndex.revealed_amount>0,BidIndex.revealed_amount<=tender.budget_lovelace)) or 0
+    return {"indexed":total,"revealed":revealed}
 
 
 @router.post(

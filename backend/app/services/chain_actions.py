@@ -22,11 +22,13 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError
-from app.core.process import CommandFailedToStart, build_argv
+from app.core.process import CommandFailedToStart, build_argv, read_diagnostic_log, safe_diagnostic
 from app.models.bid_index import BidIndex
 from app.models.chain_event import ChainEvent
 from app.models.tender import Tender
 from app.models.relay_job import RelayJob
+from app.models.midnight_job import MidnightJob
+from app.schemas.common import to_utc
 from app.services import midnight, settlement
 from app.services import tender_lifecycle as lifecycle
 from app.services.chain_events import record_event
@@ -70,7 +72,7 @@ def no_winner(db: Session, tender: Tender) -> bool:
     """Reveal window is over and nobody revealed a valid bid."""
     return (
         tender.status == "reveal"
-        and datetime.now(UTC) >= tender.reveal_end
+        and datetime.now(UTC) >= to_utc(tender.reveal_end)
         and revealed_count(db, tender.id) == 0
     )
 
@@ -128,8 +130,17 @@ def _request(db: Session, tender: Tender, kind: str, payload: dict) -> ActionSta
     return state_of(db, tender, kind)
 
 
+def finality_pending(db: Session, tender: Tender) -> bool:
+    """Do not refund a closed tender while a late reveal may still be indexing."""
+    return settings.midnight_mode and (
+        datetime.now(UTC) < to_utc(tender.reveal_end) + timedelta(seconds=settings.reveal_finality_grace_seconds)
+        or db.scalar(select(MidnightJob.id).where(MidnightJob.tender_id == tender.id,
+            MidnightJob.status.in_(("pending", "running"))).limit(1)) is not None
+    )
+
+
 def request_refund(db: Session, tender: Tender) -> ActionState:
-    if tender.status == "open" and datetime.now(UTC) >= tender.bidding_end:
+    if tender.status == "open" and datetime.now(UTC) >= to_utc(tender.bidding_end):
         raise ConflictError("bidding_closed", "Bidding has ended; wait for the reveal phase.")
     if tender.status not in ("open", "reveal"):
         raise ConflictError("illegal_transition", f"A {tender.status} tender cannot be refunded.")
@@ -138,6 +149,8 @@ def request_refund(db: Session, tender: Tender) -> ActionState:
             "illegal_transition",
             "Bids were revealed (or the reveal is still running), so the tender will be awarded.",
         )
+    if tender.status == "reveal" and finality_pending(db, tender):
+        raise ConflictError("finality_pending", "Wait for Midnight reveal finality and pending submissions before requesting a refund.")
     if db.scalar(select(RelayJob.id).where(RelayJob.tender_id == tender.id, RelayJob.status.in_(("pending", "running", "done")))) is not None:
         raise ConflictError("relay_in_progress", "Wait until winner selection has finished before requesting a refund.")
     if not escrow_is_real(db, tender):
@@ -188,18 +201,17 @@ _running: dict[int, _Run] = {}
 
 def _fail(db: Session, tender_id: int, kind: str, error: str, position: int | None = None) -> None:
     record_event(db, chain="cardano", event_type=f"{kind}_failed", tender_id=tender_id,
-                 tx_hash=None, payload={"error": error[-600:], "position": position})
+                 tx_hash=None, payload={"error": safe_diagnostic(error)[-600:], "position": position})
     db.commit()
     logger.warning("tender %s: %s failed: %s", tender_id, kind, error[-200:])
 
 
 def _output(path: str) -> str:
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            return "\n".join(
-                ln.rstrip() for ln in fh
-                if ln.strip() and "ExperimentalWarning" not in ln and "--trace-warnings" not in ln
-            )
+        return "\n".join(
+            ln.rstrip() for ln in read_diagnostic_log(path).splitlines()
+            if ln.strip() and "ExperimentalWarning" not in ln and "--trace-warnings" not in ln
+        )
     except OSError:
         return ""
 
@@ -269,17 +281,22 @@ def step(db: Session) -> None:
             if st.state != "queued":
                 continue
             if kind == "refund":
-                if tender.status == "reveal" or datetime.now(UTC) >= tender.bidding_end:
+                if tender.status == "reveal" or datetime.now(UTC) >= to_utc(tender.bidding_end):
                     if tender.status != "reveal" or not no_winner(db, tender):
                         _fail(db, tender.id, kind, "Bidding/reveal state changed; refund not sent.")
                         continue
                     if settings.midnight_mode:
+                        if finality_pending(db, tender):
+                            # Leave the request queued, not failed: no transaction has been sent.
+                            continue
                         try:
                             info = midnight.read_state(tender.midnight_contract or "")
                         except midnight.MidnightReadError as exc:
                             _fail(db, tender.id, kind, f"Cannot verify Midnight result: {exc}")
                             continue
-                        if not info.reveal_closed or info.has_winner or info.reveal_end != str(int(tender.reveal_end.timestamp())):
+                        if (not info.reveal_closed or info.has_winner or info.reveal_end != str(int(to_utc(tender.reveal_end).timestamp()))
+                            or (tender.escrow_version == 2 and (info.tender_id != str(tender.id) or info.max_budget != str(tender.budget_lovelace)
+                                or info.min_bid != str(settlement.minimum_bid([m.amount_lovelace for m in tender.milestones]))))):
                             _fail(db, tender.id, kind, "Midnight does not confirm a closed reveal with no winner.")
                             continue
                 values = {"escrow_tx": tender.escrow_tx or ""}

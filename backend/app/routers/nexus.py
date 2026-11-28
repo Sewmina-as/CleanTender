@@ -9,6 +9,7 @@ from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.dialects.sqlite import insert as sqlite_insert
 from sqlalchemy.orm import Session
 from app.core.config import settings
+from app.core.security import public_tender_clause, is_private_tender
 from app.core.errors import AppError, NotFoundError
 from app.core.security import Principal, require_roles, get_current_user
 from app.db.session import get_db
@@ -28,8 +29,8 @@ def account(who):
 def scope(who):
     uid=account(who)
     if who.role=='buyer': return Tender.creator_id==uid
-    if who.role=='auditor': return and_(Tender.status!='draft',Tender.assigned_auditor_id==uid)
-    if who.role=='vendor': return and_(Tender.status!='draft',or_(Tender.winning_vendor_id==uid,Tender.id.in_(select(BidIndex.tender_id).where(BidIndex.vendor_id==uid))))
+    if who.role=='auditor': return and_(public_tender_clause(),or_(Tender.assigned_auditor_id==uid,and_(Tender.assigned_auditor_id.is_(None),Tender.escrow_version==2,settings.auditor_user_id==uid)))
+    if who.role=='vendor': return and_(public_tender_clause(),or_(Tender.winning_vendor_id==uid,Tender.id.in_(select(BidIndex.tender_id).where(BidIndex.vendor_id==uid))))
     return True
 
 def phase_expr(now):
@@ -142,7 +143,8 @@ def post_message(tid:int,body:MessageIn,db:Db,who:Who):
 @router.get('/admin/system-health')
 def health(db:Db,who:Annotated[Principal,Depends(require_roles('admin'))]):
     account(who)
-    return {'profile':settings.profile,'services':[{'name':'API and database','status':'responding','detail':'Authenticated database request succeeded.'},{'name':'Worker','status':readiness.worker_status(),'detail':'Local heartbeat, not proof of chain finality.'},{'name':'Cardano Preprod','status':'configured' if settings.blockfrost_project_id else 'not configured','detail':'Live connectivity and balance not measured here.'},{'name':'Midnight','status':'configured' if settings.midnight_mode else 'not used','detail':'Node, indexer and proof server require operator checks.'}],'relay_jobs':dict(db.execute(select(RelayJob.status,func.count(RelayJob.id)).group_by(RelayJob.status)).all()),'midnight_jobs':dict(db.execute(select(MidnightJob.status,func.count(MidnightJob.id)).group_by(MidnightJob.status)).all())}
+    midnight_status,midnight_detail=readiness.midnight_status()
+    return {'profile':settings.profile,'services':[{'name':'API and database','status':'responding','detail':'Authenticated database request succeeded.'},{'name':'Worker','status':readiness.worker_status(),'detail':'Local heartbeat, not proof of chain finality.'},{'name':'Cardano Preprod','status':'configured' if settings.blockfrost_project_id else 'not configured','detail':'Live connectivity and balance not measured here.'},{'name':'Midnight','status':midnight_status,'detail':midnight_detail}],'relay_jobs':dict(db.execute(select(RelayJob.status,func.count(RelayJob.id)).group_by(RelayJob.status)).all()),'midnight_jobs':dict(db.execute(select(MidnightJob.status,func.count(MidnightJob.id)).group_by(MidnightJob.status)).all())}
 
 @router.get('/admin/account-audit')
 def audit_history(db:Db,who:Annotated[Principal,Depends(require_roles('admin'))],offset:int=Query(0,ge=0)):

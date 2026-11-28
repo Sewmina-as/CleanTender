@@ -24,7 +24,7 @@ def api(monkeypatch):
     from app.models.midnight_job import MidnightJob
     monkeypatch.setattr(MidnightJob.__table__.c.payload,'type',JSON())
     engine=create_engine('sqlite://',connect_args={'check_same_thread':False},poolclass=StaticPool)
-    Base.metadata.create_all(engine,tables=[Base.metadata.tables[n] for n in ('users','tenders','milestones','bids_index','chain_events','deliveries','contract_issues','business_profiles','notifications','contract_messages','login_limits','relay_jobs','midnight_jobs','account_audit','delivery_attachments','milestone_schedules','tender_bookmarks','tender_questions')])
+    Base.metadata.create_all(engine,tables=[Base.metadata.tables[n] for n in ('users','tenders','milestones','bids_index','chain_events','deliveries','contract_issues','business_profiles','notifications','contract_messages','login_limits','relay_jobs','midnight_jobs','account_audit','delivery_attachments','milestone_schedules','tender_bookmarks','tender_questions','tender_visits')])
     now=datetime.now(UTC)
     with Session(engine) as db:
         for i,role in enumerate(('buyer','vendor','auditor','admin','vendor','buyer','auditor'),1):

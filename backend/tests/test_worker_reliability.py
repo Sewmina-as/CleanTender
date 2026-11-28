@@ -1,0 +1,167 @@
+"""Regression for WSL service error 0x80072746 and the resulting NUL DB failure.
+No external blockchain commands or database credentials are used by these tests.
+"""
+import codecs
+import subprocess
+import sys
+from concurrent.futures import Future
+from datetime import UTC, datetime, timedelta
+from pathlib import Path
+from unittest.mock import Mock
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.orm import Session
+
+from test_contract_workspaces import api, auth
+from app.core import process
+from app.core.config import settings
+from app.models.relay_job import RelayJob
+from app.models.tender import Tender
+from app.models.bid_index import BidIndex
+from app.services import auto_open, cardano, chain_actions, midnight, midnight_jobs, readiness, relayer
+from app.services.bid_poll import BidPoller
+from app.workers import run
+
+MESSAGE = 'An existing connection was forcibly closed by the remote host.\r\nError code: Wsl/Service/0x80072746\r\n'
+
+
+@pytest.mark.parametrize('data', [MESSAGE.encode('utf-16-le'), MESSAGE.encode('utf-16-be'),
+    codecs.BOM_UTF16_LE + MESSAGE.encode('utf-16-le'), codecs.BOM_UTF16_BE + MESSAGE.encode('utf-16-be'),
+    MESSAGE.encode('utf-8')])
+def test_decode_wsl_error(data):
+    assert process.decode_output(data) == MESSAGE
+    assert '\x00' not in process.decode_output(data)
+
+
+def test_utf8_json_and_invalid_bytes_not_confused():
+    good = '{"title":"සිංහල — café"}'
+    assert process.decode_output(good.encode()) == good
+    assert process.decode_output(b'abc\xff') == 'abc\ufffd'
+    assert process.safe_diagnostic('x\x00y\ud800') == 'xy?'
+    assert process.decode_output(b'{"a":\x00"b"}') == '{"a":\x00"b"}'
+
+
+def test_run_command_uses_binary_streams(monkeypatch):
+    monkeypatch.delenv('CT_PROFILE', raising=False)
+    # Local Python child only; mimic WSL's UTF-16 stderr and normal UTF-8 stdout.
+    child = 'import sys;sys.stdout.buffer.write(b"{}\\n");sys.stderr.buffer.write('+repr(MESSAGE.encode('utf-16-le'))+');sys.exit(1)'
+    result = process.run_command([sys.executable, '-c', child], timeout=10)
+    assert result.returncode == 1 and result.stdout == '{}\n' and result.stderr == MESSAGE
+
+
+def test_reader_rejects_failed_exit_even_if_json_present(monkeypatch):
+    monkeypatch.setattr(settings, 'relayer_read_command', 'wsl -d Ubuntu -- bash -ic "reader {contract}"')
+    monkeypatch.setattr(midnight, 'run_command', lambda *a, **k: process.CommandResult(4294967295, '{"hasWinner":true}', MESSAGE.encode('utf-16-le').decode('utf-8')))
+    with pytest.raises(midnight.MidnightReadError, match='Wsl/Service/0x80072746') as error:
+        midnight.read_state('a'*64)
+    assert '\x00' not in str(error.value)
+    assert midnight.last_read_observation()['status'] == 'failed'
+
+
+def test_worker_log_readers_decode_wsl(tmp_path):
+    p = tmp_path / 'wsl.log'; p.write_bytes(MESSAGE.encode('utf-16-le'))
+    for reader in (auto_open._tail, midnight_jobs._output, chain_actions._output):
+        assert 'Wsl/Service/0x80072746' in reader(str(p))
+        assert '\x00' not in reader(str(p))
+
+
+def setup_relay(db):
+    t = db.get(Tender, 2); t.status='reveal'; t.midnight_contract='a'*64; t.escrow_tx='b'*64
+    t.bidding_end=datetime.now(UTC)-timedelta(hours=2);t.reveal_end=datetime.now(UTC)-timedelta(hours=1)
+    db.commit()
+    j=RelayJob(tender_id=2,status='pending',next_attempt_at=datetime.now(UTC)-timedelta(minutes=1));db.add(j);db.commit();return j.id
+
+
+def test_transient_reader_error_persists_retry(api, monkeypatch):
+    _, engine=api
+    monkeypatch.setattr(settings,'relayer_max_attempts',5)
+    monkeypatch.setattr(settings,'relayer_backoff_seconds',30)
+    with Session(engine) as db:
+        jid=setup_relay(db)
+        # SQLite normally accepts NUL strings. Enforce the relevant PostgreSQL restriction
+        # in this fixture so the exact regression fails if diagnostics are not sanitized.
+        db.execute(text("CREATE TRIGGER reject_nul BEFORE UPDATE ON relay_jobs WHEN instr(NEW.last_error, char(0)) > 0 BEGIN SELECT RAISE(ABORT, 'NUL not allowed'); END"));db.commit()
+        raw=MESSAGE.encode('utf-16-le').decode('utf-8')
+        monkeypatch.setattr(relayer,'_execute',Mock(side_effect=relayer.TransientRelayError(raw)))
+        started=datetime.now(UTC)-timedelta(minutes=3)
+        db.get(RelayJob,jid).next_attempt_at=started-timedelta(seconds=1);db.commit()
+        outcome=relayer.process_next_job(db,started)
+        j=db.get(RelayJob,jid)
+        assert outcome.result=='retry' and j.status=='pending' and j.attempts==1
+        assert '\x00' not in j.last_error and 'Wsl/Service/0x80072746' in j.last_error
+        from app.schemas.common import to_utc
+        assert to_utc(j.next_attempt_at)>datetime.now(UTC)+timedelta(seconds=25)
+        assert j.tx_hash is None and db.get(Tender,2).status=='reveal'
+
+
+def test_uncertain_submission_remains_failed_on_restart(api, monkeypatch):
+    _,engine=api
+    with Session(engine) as db:
+        jid=setup_relay(db)
+        execute=Mock(side_effect=relayer.AmbiguousRelayError('possible submission\x00'))
+        monkeypatch.setattr(relayer,'_execute',execute)
+        assert relayer.process_next_job(db).result=='failed'
+        assert db.get(RelayJob,jid).last_error=='possible submission'
+        assert relayer.process_next_job(db) is None and execute.call_count==1
+        db.get(RelayJob,jid).status='running';db.commit()
+        run.recover_interrupted(db)
+        assert db.get(RelayJob,jid).status=='failed'
+        assert relayer.process_next_job(db) is None
+
+
+def test_manual_requeue_requires_confirmation_and_unspent_escrow(api,monkeypatch):
+    c,engine=api
+    with Session(engine) as db:
+        jid=setup_relay(db);db.get(RelayJob,jid).status='failed';db.commit()
+    probe=Mock(return_value=False);monkeypatch.setattr(cardano,'original_escrow_unspent',probe)
+    url='/admin/tenders/2/relay'
+    assert c.post(url,headers=auth(4)).json()['error']['code']=='reconciliation_required'
+    probe.assert_not_called()
+    assert c.post(url+'?reconciled=true',headers=auth(4)).json()['error']['code']=='escrow_spent'
+    probe.side_effect=cardano.CardanoError('network unavailable')
+    assert c.post(url+'?reconciled=true',headers=auth(4)).json()['error']['code']=='escrow_unverified'
+    with Session(engine) as db:
+        assert db.query(RelayJob).filter_by(tender_id=2).count()==1
+
+
+@pytest.mark.parametrize('consumed,expected', [(None,True),('c'*64,False)])
+def test_original_escrow_probe(monkeypatch,consumed,expected):
+    monkeypatch.setattr(cardano,'_get',lambda _: {'outputs':[{'inline_datum':'aa','consumed_by_tx':consumed}]})
+    assert cardano.original_escrow_unspent('a'*64) is expected
+    monkeypatch.setattr(cardano,'_get',lambda _: {'outputs':[{'inline_datum':'aa'}]})
+    with pytest.raises(cardano.CardanoError):cardano.original_escrow_unspent('a'*64)
+
+
+def test_nonblocking_poll_and_stale_result_discard(api,monkeypatch):
+    _,engine=api;monkeypatch.setattr(settings,'winner_source','midnight')
+    monkeypatch.setattr(settings,'relayer_read_command','wsl -d Ubuntu -- bash -ic "reader {contract}"')
+    poller=BidPoller();future=Future();poller.executor=Mock();poller.executor.submit.return_value=future
+    with Session(engine) as db:
+        t=db.get(Tender,2);t.midnight_contract='a'*64;db.commit()
+        poller.tick(db);assert poller.inflight and not future.done()
+        assert not db.in_transaction()
+        poller.tick(db);assert poller.executor.submit.call_count==1
+        # An award was recorded before the read came back: do not apply the old snapshot.
+        db.get(Tender,2).status='awarded';db.commit()
+        future.set_result(midnight.WinnerInfo.model_validate({'contractAddress':'a'*64,'revealClosed':False,'hasWinner':False,'bids':[{'bidderKey':'e'*64,'commitment':'f'*64}]}))
+        poller.tick(db,allow_start=False)
+        assert poller.inflight is None and db.query(BidIndex).filter_by(tender_id=2,bidder_key='e'*64).count()==0
+
+
+def test_poll_failure_backoff_does_not_apply_snapshot(api,monkeypatch):
+    _,engine=api;monkeypatch.setattr(settings,'winner_source','midnight')
+    poller=BidPoller();f=Future();f.set_exception(midnight.MidnightReadError('ECONNREFUSED'))
+    poller.inflight=(2,'a'*64,f)
+    with Session(engine) as db:
+        poller.tick(db);assert poller.failures==1 and poller.inflight is None
+        assert not db.in_transaction()
+
+
+def test_health_reports_observed_failure_not_fake_health(tmp_path,monkeypatch):
+    monkeypatch.setattr(readiness,'STATE',tmp_path/'worker.json')
+    monkeypatch.setattr(settings,'winner_source','midnight')
+    monkeypatch.setattr(midnight,'last_read_observation',lambda:{'status':'failed','at':datetime.now(UTC).isoformat()})
+    readiness.heartbeat('running',current_step='step_run_jobs')
+    assert readiness.midnight_status()[0]=='last read failed'
+    assert readiness.midnight_status(datetime.now(UTC)+timedelta(hours=1))[0]=='read evidence stale'

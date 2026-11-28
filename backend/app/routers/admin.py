@@ -1,6 +1,6 @@
 from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends
+from fastapi import APIRouter, Depends, Query
 from sqlalchemy import func, select, or_, and_
 from sqlalchemy.orm import Session
 
@@ -14,6 +14,7 @@ from app.models.tender import Tender
 from app.models.user import User
 from app.models.milestone import Milestone
 from app.schemas.user import UserCreate, UserOut
+from app.core.security import public_tender_clause, is_private_tender
 from app.core.errors import ConflictError
 from sqlalchemy.exc import IntegrityError
 from app.schemas.chain import RelayJobOut, SyncResult
@@ -26,12 +27,12 @@ DbSession = Annotated[Session, Depends(get_db)]
 
 @router.get("/overview")
 def get_admin_overview(
-    db: DbSession, principal: Annotated[Principal, Depends(require_roles("admin", "auditor"))]
+    db: DbSession, principal: Annotated[Principal, Depends(require_admin)]
 ) -> dict[str, Any]:
     # Tenders, jobs and chain events are public audit data. Accounts are not.
     can_see_users = principal.role == "admin"
     # Counts
-    total_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status != "draft" if principal.role == "auditor" else True)) or 0
+    total_tenders = db.scalar(select(func.count(Tender.id)).where(public_tender_clause() if principal.role == "auditor" else True)) or 0
     open_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status == "open")) or 0
     awarded_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status == "awarded")) or 0
     completed_tenders = db.scalar(select(func.count(Tender.id)).where(Tender.status == "completed")) or 0
@@ -48,14 +49,14 @@ def get_admin_overview(
     # Relay Jobs
     jobs = list(
         db.scalars(
-            select(RelayJob).join(Tender, Tender.id == RelayJob.tender_id).where(Tender.status != "draft" if principal.role == "auditor" else True).order_by(RelayJob.id.desc()).limit(15)
+            select(RelayJob).join(Tender, Tender.id == RelayJob.tender_id).where(public_tender_clause() if principal.role == "auditor" else True).order_by(RelayJob.id.desc()).limit(15)
         ).all()
     )
 
     # On-chain events
     events = list(
         db.scalars(
-            select(ChainEvent).outerjoin(Tender, Tender.id == ChainEvent.tender_id).where(Tender.status != "draft" if principal.role == "auditor" else True).order_by(ChainEvent.observed_at.desc(), ChainEvent.id.desc()).limit(20)
+            select(ChainEvent).outerjoin(Tender, Tender.id == ChainEvent.tender_id).where(public_tender_clause() if principal.role == "auditor" else True).order_by(ChainEvent.observed_at.desc(), ChainEvent.id.desc()).limit(20)
         ).all()
     )
 
@@ -131,11 +132,11 @@ def force_sync(tender_id: int, db: DbSession) -> SyncResult:
 
 
 @router.post("/tenders/{tender_id}/relay", response_model=RelayJobOut, status_code=202, dependencies=[Depends(require_admin)])
-def queue_relay(tender_id: int, db: DbSession) -> RelayJob:
+def queue_relay(tender_id: int, db: DbSession, reconciled: bool = False) -> RelayJob:
     if settings.profile == "test":
         from app.core.errors import AppError
         raise AppError(409,"test_only","External relay is disabled in test mode.")
-    return relayer.queue_job_for_admin(db, tender_id)
+    return relayer.queue_job_for_admin(db, tender_id, reconciled=reconciled)
 
 
 @router.post("/tenders/{tender_id}/midnight-sync", response_model=SyncResult, dependencies=[Depends(require_admin)])
@@ -171,9 +172,9 @@ def provision_user(body: UserCreate, db: DbSession, who: Annotated[Principal, De
 
 
 @router.get("/audit-queue")
-def audit_queue(db: DbSession, who: Annotated[Principal, Depends(require_roles("auditor"))]) -> dict[str, Any]:
+def audit_queue(db: DbSession, who: Annotated[Principal, Depends(require_roles("auditor"))], offset: int = Query(0,ge=0), limit: int = Query(200,ge=1,le=200)) -> dict[str, Any]:
     assigned = Tender.assigned_auditor_id == who.user_id
     if settings.auditor_user_id and who.user_id == settings.auditor_user_id:
         assigned = or_(assigned, and_(Tender.assigned_auditor_id.is_(None), Tender.escrow_version == 2))
-    rows = db.execute(select(Tender.id, Tender.title, Milestone.position, Milestone.amount_lovelace).join(Milestone, Milestone.tender_id == Tender.id).where(assigned, Tender.creator_id != who.user_id, Tender.status == "awarded", Tender.escrow_version == 2, Milestone.status == "approved", Milestone.auditor_approved_at.is_(None)).order_by(Tender.id, Milestone.position).limit(200)).all()
+    rows = db.execute(select(Tender.id, Tender.title, Milestone.position, Milestone.amount_lovelace, (Tender.assigned_auditor_id == who.user_id).label("contract_access")).join(Milestone, Milestone.tender_id == Tender.id).where(assigned, Tender.creator_id != who.user_id, Tender.status == "awarded", Tender.escrow_version == 2, Milestone.status == "approved", Milestone.auditor_approved_at.is_(None)).order_by(Tender.id, Milestone.position).offset(offset).limit(limit)).all()
     return {"authorized": True, "items": [dict(row._mapping) for row in rows]}

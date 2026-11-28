@@ -2,6 +2,7 @@ import type { ReactNode } from "react";
 
 // Small, dependency-free outline icon set; decorative icons never replace accessible labels.
 const paths: Record<string, ReactNode> = {
+  participation: <><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M8 9h8m-8 4h8m-8 4h5"/></>,
   bookmark: <path d="M6 3h12v18l-6-4-6 4z"/>,
   clarifications: <><path d="M4 4h16v12H9l-5 4z"/><path d="M8 8h8m-8 4h5"/></>,
   contracts: <><rect x="4" y="4" width="16" height="17" rx="2"/><path d="M8 8h8m-8 4h8m-8 4h4"/></>,

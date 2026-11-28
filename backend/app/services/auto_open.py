@@ -24,7 +24,7 @@ from sqlalchemy.orm import Session
 
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError
-from app.core.process import CommandFailedToStart, build_argv
+from app.core.process import CommandFailedToStart, build_argv, read_diagnostic_log, safe_diagnostic
 from app.models.chain_event import ChainEvent
 from app.models.tender import Tender
 from app.services.chain_events import record_event
@@ -115,7 +115,7 @@ _running: dict[int, _Run] = {}
 def _fail(db: Session, tender_id: int, error: str) -> None:
     record_event(
         db, chain="cardano", event_type=FAILED, tender_id=tender_id, tx_hash=None,
-        payload={"error": error[-600:]},
+        payload={"error": safe_diagnostic(error)[-600:]},
     )
     db.commit()
     logger.warning("tender %s: automatic opening failed: %s", tender_id, error[-200:])
@@ -123,8 +123,7 @@ def _fail(db: Session, tender_id: int, error: str) -> None:
 
 def _tail(path: str) -> str:
     try:
-        with open(path, encoding="utf-8", errors="replace") as fh:
-            lines = [ln.rstrip() for ln in fh if ln.strip() and "ExperimentalWarning" not in ln
+        lines = [ln.rstrip() for ln in safe_diagnostic(read_diagnostic_log(path)).splitlines() if ln.strip() and "ExperimentalWarning" not in ln
                      and "--trace-warnings" not in ln]
         return "\n".join(lines[-8:])
     except OSError:

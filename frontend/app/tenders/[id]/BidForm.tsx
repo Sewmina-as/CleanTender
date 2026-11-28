@@ -2,6 +2,8 @@
 import { refreshTender } from "@/lib/api";
 import { useCallback, useEffect, useState } from "react";
 import { useRouter } from "next/navigation";
+import Link from "next/link";
+import { participationFor } from "@/lib/participation";
 import { API_URL } from "@/lib/api";
 import { useAuth } from "@/lib/authContext";
 import { useWallet } from "@/lib/walletContext";
@@ -9,6 +11,7 @@ import {
   adaToLovelace,
   downloadReceipt,
   loadReceipt,
+  importReceipt,
   midnightBidderKey,
   midnightCommitment,
   paymentKeyHash,
@@ -54,6 +57,10 @@ export default function BidForm({
   const [error, setError] = useState("");
   const [receipt, setReceipt] = useState<BidReceipt | null>(null);
   const [stored, setStored] = useState(true);
+  const [linked,setLinked]=useState<boolean|null>(null);
+  const [lookupError,setLookupError]=useState("");
+  const [lookupRev,setLookupRev]=useState(0);
+  useEffect(()=>{let live=true;if(user?.role!=="vendor")return;setLinked(null);setLookupError("");participationFor(tenderId).then(r=>{if(live)setLinked(r.bid_states.length>0)}).catch(e=>{if(live)setLookupError(e.message)});return()=>{live=false}},[tenderId,user?.id,lookupRev]);
 
   // A vendor who already bid from this browser sees their receipt instead of a second form.
   useEffect(() => {
@@ -82,6 +89,7 @@ export default function BidForm({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError("");
+    if(linked!==false)return setError("Check your existing participation before creating a new sealed bid.");
 
     const amountAda = bidAda.trim();
     const lovelace = adaToLovelace(amountAda);
@@ -198,6 +206,9 @@ export default function BidForm({
             ⬇ Download bid receipt
           </button>
         </div>
+      ) : linked===true ? (
+        <div className="callout info"><b>A bid already belongs to this account.</b><p>Restore the original receipt instead of creating a second bid on this device.</p><label className="field">Restore receipt (.json)<input type="file" accept=".json,application/json" onChange={async e=>{const file=e.currentTarget.files?.[0];if(!file)return;try{if(file.size>64000)throw new Error("Receipt is too large.");const raw=await file.text();if(JSON.parse(raw)?.tenderId!==tenderId)throw new Error("Choose the receipt for this tender.");setReceipt(await importReceipt(raw));setError("")}catch(err){setError(err instanceof Error?err.message:"Invalid receipt")}}}/></label>{error&&<p role="alert" className="err">{error}</p>}<Link className="dash-secondary" href="/dashboard/vendor#participation">My tenders →</Link></div>
+      ) : linked===null ? (<div className="callout info" role="status">{lookupError||"Checking whether this account already has a bid…"}{lookupError&&<button type="button" className="dash-secondary" onClick={()=>setLookupRev(x=>x+1)}>Retry check</button>}</div>
       ) : onlineClosed ? (
         <div className="callout info">
           Online bidding has closed: it stops {cutoffMinutes} minutes before the deadline so every bid can be

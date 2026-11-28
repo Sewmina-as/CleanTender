@@ -24,3 +24,6 @@
 **/storage-production/
 !backend/.env.test.example
 !backend/.env.production.example
+**/.next-demo/
+**/private-state/
+**/wallet-state/
