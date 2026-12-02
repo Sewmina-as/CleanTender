@@ -143,7 +143,10 @@ def update_draft(db: Session, tender_id: int, patch: TenderPatch) -> Tender:
     if tender.status != "draft":
         raise ConflictError("not_editable", "A tender can only be edited while it is a draft")
     from app.services import auto_open
-    if auto_open.state_of(db, tender).state in ("queued", "running", "failed"):
+    opening = auto_open.state_of(db, tender).state
+    if opening == "failed":
+        raise ConflictError("opening_reconciliation_required", "Failed opening: ask the operator to reconcile and reset the failed draft with recover_opening.py before editing.")
+    if opening in ("queued", "running"):
         raise ConflictError("opening_in_progress", "Wait for automatic opening to finish before editing.")
     values = patch.model_dump(exclude_unset=True, exclude={"milestones"})
     for key, value in values.items():

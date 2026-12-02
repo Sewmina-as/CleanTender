@@ -32,7 +32,8 @@ from app.services.chain_events import record_event
 logger = logging.getLogger(__name__)
 
 REQUESTED, STARTED, FAILED = "open_requested", "open_started", "open_failed"
-EVENTS = (REQUESTED, STARTED, FAILED)
+RESET = "open_reset"
+EVENTS = (REQUESTED, STARTED, FAILED, RESET)
 MIN_LEAD = timedelta(minutes=10)  # open-tender.mjs refuses tighter deadlines
 
 
@@ -61,7 +62,7 @@ def state_of(db: Session, tender: Tender) -> OpenState:
     if tender.status != "draft":
         return OpenState("done")
     ev = _latest(db, tender.id)
-    if ev is None:
+    if ev is None or ev.event_type == RESET:
         return OpenState("idle")
     if ev.event_type == FAILED:
         return OpenState("failed", str(ev.payload.get("error") or "unknown error"), ev.observed_at, ev.payload.get("preflight_blocked") is True)
@@ -161,13 +162,14 @@ def step(db: Session) -> None:
         del _running[tender_id]
         tender = db.get(Tender, tender_id, populate_existing=True)
         output = _tail(run.log_path)
-        try:
-            os.unlink(run.log_path)
-        except OSError:
-            pass
         if tender is not None and tender.status == "open":
+            try:
+                os.unlink(run.log_path)
+            except OSError:
+                pass
             logger.info("tender %s opened automatically", tender_id)
             continue
+        logger.warning("tender %s: failed opening diagnostic retained at %s", tender_id, run.log_path)
         reason = "timed out" if timed_out else f"exited with code {code}"
         _fail(db, tender_id, f"open-tender {reason}.\n{output}")
 
@@ -178,6 +180,11 @@ def step(db: Session) -> None:
     # 2. new requests
     for tender in db.scalars(select(Tender).where(Tender.status == "draft")).all():
         if tender.id in _running or state_of(db, tender).state != "queued":
+            continue
+        from app.services.tender_lifecycle import to_utc
+        lead = MIN_LEAD + timedelta(minutes=settings.midnight_cutoff_minutes)
+        if to_utc(tender.bidding_end) - datetime.now(UTC) < lead:
+            _fail(db, tender.id, "Opening blocked before command launch: bidding deadline too close.", preflight_blocked=True)
             continue
         try:
             from app.services import auditor_assignment

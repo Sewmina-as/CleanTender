@@ -221,3 +221,58 @@ def test_opening_preflight_never_launches_command_on_auth_failure(api,monkeypatc
 def test_opening_diagnostic_preserves_root_error(tmp_path):
     f=tmp_path/'open.log';f.write_text('Error: invalid project ID\n'+'\n'.join(f'frame {i}' for i in range(30)))
     assert 'Error: invalid project ID' in auto_open._tail(str(f))
+
+
+def _failed_draft(db):
+    from app.services.chain_events import record_event
+    from app.models.milestone import Milestone
+    t=Tender(id=39,title='Failed draft',status='draft',creator_id=1,assigned_auditor_id=3,budget_lovelace=9000000,bidding_end=datetime.now(UTC)+timedelta(hours=1),reveal_end=datetime.now(UTC)+timedelta(hours=2))
+    db.add(t);db.flush();db.add(Milestone(tender_id=t.id,position=0,amount_lovelace=9000000,status='pending'))
+    record_event(db,chain='cardano',event_type=auto_open.FAILED,tender_id=t.id,tx_hash=None,payload={'error':'test failure'})
+    db.commit();return t
+
+
+def _journal(tmp_path, **updates):
+    import json
+    p=tmp_path/'39.json'
+    p.write_text(json.dumps({'terms':json.dumps([2,'http://localhost:8000',True,100,1,2,'a','b',[]]),**updates}))
+    return p
+
+
+def test_operator_reset_archives_and_unlocks_draft(api,tmp_path):
+    from app.services.open_recovery import reset_failed
+    from app.services.tender_lifecycle import update_draft
+    from app.schemas.tender import TenderPatch
+    _,engine=api
+    with Session(engine) as db:
+        t=_failed_draft(db);p=_journal(tmp_path,contract=None)
+        with pytest.raises(Exception,match='reconcile'):update_draft(db,t.id,TenderPatch(title='New title'))
+        db.rollback()
+        before=p.read_bytes()
+        archive=reset_failed(db,t.id,p,confirmed=True,evidence='Operator test reconciliation')
+        assert archive.read_bytes()==before and not p.exists()
+        assert auto_open.state_of(db,t).state=='idle'
+        assert update_draft(db,t.id,TenderPatch(title='New title',bidding_end=datetime.now(UTC)+timedelta(hours=2),reveal_end=datetime.now(UTC)+timedelta(hours=3))).title=='New title'
+
+
+@pytest.mark.parametrize('state',[{'contract':'a'*64},{'escrowTx':'b'*64},{'lockSubmitting':True},{'published':True}])
+def test_operator_reset_refuses_recorded_chain_state(api,tmp_path,state):
+    from app.services.open_recovery import reset_failed
+    from app.core.errors import ConflictError
+    _,engine=api
+    with Session(engine) as db:
+        t=_failed_draft(db);p=_journal(tmp_path,**state);before=p.read_bytes()
+        with pytest.raises(ConflictError):reset_failed(db,t.id,p,confirmed=True,evidence='test')
+        assert p.read_bytes()==before and auto_open.state_of(db,t).state=='failed'
+
+
+def test_operator_reset_refuses_missing_attestation_or_incomplete_journal(api,tmp_path):
+    from app.services.open_recovery import reset_failed
+    from app.core.errors import ConflictError
+    _,engine=api
+    with Session(engine) as db:
+        t=_failed_draft(db);p=_journal(tmp_path)
+        with pytest.raises(ConflictError):reset_failed(db,t.id,p,confirmed=False,evidence='test')
+        p.with_name(p.name+'.tmp').write_text('{}')
+        with pytest.raises(ConflictError):reset_failed(db,t.id,p,confirmed=True,evidence='test')
+        assert p.exists() and auto_open.state_of(db,t).state=='failed'
