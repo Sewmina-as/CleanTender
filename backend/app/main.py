@@ -11,7 +11,7 @@ from app.core.profiles import bind_database
 from app.core.errors import AppError, register_exception_handlers
 from app.db.session import engine
 from app.services.readiness import missing_schema
-from app.routers import admin, auth, bids, documents, events, milestones, tenders, accounts, contracts, nexus, apex, trust_report, workspace
+from app.routers import admin, auth, bids, documents, events, milestones, tenders, accounts, contracts, nexus, apex, trust_report, workspace, integrity
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s %(message)s")
 logger = logging.getLogger("app.access")
@@ -23,7 +23,7 @@ async def lifespan(app):
     bind_database(engine)
     yield
 
-app = FastAPI(title="CleanTender API", version="1.0.1", lifespan=lifespan)
+app = FastAPI(title="CleanTender API", version="1.0.3", lifespan=lifespan)
 register_exception_handlers(app)
 
 app.add_middleware(
@@ -88,5 +88,5 @@ def ready() -> dict[str, str]:
     return {"status": "ready"}
 
 
-for module in (auth, tenders, milestones, documents, bids, events, admin, accounts, contracts, nexus, apex, trust_report, workspace):
+for module in (auth, tenders, milestones, documents, bids, events, admin, accounts, contracts, nexus, apex, trust_report, workspace, integrity):
     app.include_router(module.router)

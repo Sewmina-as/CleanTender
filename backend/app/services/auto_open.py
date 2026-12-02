@@ -45,6 +45,7 @@ class OpenState:
     state: str  # idle | queued | running | failed | done
     error: str | None = None
     since: datetime | None = None
+    preflight_blocked: bool = False
 
 
 def _latest(db: Session, tender_id: int) -> ChainEvent | None:
@@ -63,7 +64,7 @@ def state_of(db: Session, tender: Tender) -> OpenState:
     if ev is None:
         return OpenState("idle")
     if ev.event_type == FAILED:
-        return OpenState("failed", str(ev.payload.get("error") or "unknown error"), ev.observed_at)
+        return OpenState("failed", str(ev.payload.get("error") or "unknown error"), ev.observed_at, ev.payload.get("preflight_blocked") is True)
     return OpenState("queued" if ev.event_type == REQUESTED else "running", None, ev.observed_at)
 
 
@@ -84,10 +85,11 @@ def request(db: Session, tender: Tender) -> OpenState:
     current = state_of(db, tender)
     if current.state in ("queued", "running"):
         return current
+    from app.services.tender_lifecycle import to_utc
     lead = MIN_LEAD + timedelta(minutes=settings.midnight_cutoff_minutes if settings.midnight_mode else 0)
-    if settings.midnight_mode and tender.reveal_end - tender.bidding_end <= timedelta(minutes=settings.midnight_cutoff_minutes):
+    if settings.midnight_mode and to_utc(tender.reveal_end) - to_utc(tender.bidding_end) <= timedelta(minutes=settings.midnight_cutoff_minutes):
         raise AppError(422, "reveal_too_short", "Reveal period must be longer than the online cutoff.")
-    if tender.bidding_end - datetime.now(UTC) < lead:
+    if to_utc(tender.bidding_end) - datetime.now(UTC) < lead:
         raise AppError(
             422,
             "deadline_too_close",
@@ -112,20 +114,20 @@ class _Run:
 _running: dict[int, _Run] = {}
 
 
-def _fail(db: Session, tender_id: int, error: str) -> None:
+def _fail(db: Session, tender_id: int, error: str, *, preflight_blocked: bool = False) -> None:
     record_event(
         db, chain="cardano", event_type=FAILED, tender_id=tender_id, tx_hash=None,
-        payload={"error": safe_diagnostic(error)[-600:]},
+        payload={"error": safe_diagnostic(error)[:600], "preflight_blocked": preflight_blocked},
     )
     db.commit()
-    logger.warning("tender %s: automatic opening failed: %s", tender_id, error[-200:])
+    logger.warning("tender %s: automatic opening failed: %s", tender_id, safe_diagnostic(error)[:600])
 
 
 def _tail(path: str) -> str:
     try:
         lines = [ln.rstrip() for ln in safe_diagnostic(read_diagnostic_log(path)).splitlines() if ln.strip() and "ExperimentalWarning" not in ln
                      and "--trace-warnings" not in ln]
-        return "\n".join(lines[-8:])
+        return "\n".join(lines[:4] + (["…"] if len(lines)>12 else []) + lines[max(4,len(lines)-8):]) if len(lines)>8 else "\n".join(lines)
     except OSError:
         return ""
 
@@ -143,7 +145,7 @@ def active() -> bool:
 
 
 def step(db: Session) -> None:
-    """Start queued requests and collect finished runs. Never blocks."""
+    """Collect finished runs and start at most one. Preflight read is bounded to 6 seconds."""
     if not enabled():
         return
     # 1. finished runs
@@ -188,6 +190,15 @@ def step(db: Session) -> None:
         except CommandFailedToStart as exc:
             _fail(db, tender.id, str(exc))
             continue
+        # Fail before invoking the wallet/deployment script if the configured
+        # Preprod API cannot perform an authenticated read. Never infer that an
+        # earlier attempt was safe to repeat from this probe alone.
+        if settings.midnight_mode:
+            from app.services.cardano import probe_auth
+            health = probe_auth()
+            if health["status"] != "authenticated":
+                _fail(db, tender.id, "Opening preflight blocked before command launch: " + health["detail"], preflight_blocked=True)
+                break
         fd, log_path = tempfile.mkstemp(prefix=f"ct-open-{tender.id}-", suffix=".log")
         try:
             proc = subprocess.Popen(  # noqa: S603  (argument list, no shell)

@@ -1,3 +1,11 @@
+# Current release validation — v1.0.2
+
+126 backend tests, 31 frontend regression tests, 4 settlement tests passed (161 total). Full production build, TypeScript type checking, authenticated browser testing and live integration remain pending. See [v1.0.2 release notes](V1.0.2-RELEASE.md).
+
+---
+
+Historical v1.0.0 validation:
+
 # Validation record — 2026-11-28
 
 Preparation environment: isolated source, no local deployment credentials, no actual funds or network writes.

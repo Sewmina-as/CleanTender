@@ -171,6 +171,8 @@ def request_release(db: Session, tender: Tender, position: int) -> ActionState:
         raise ConflictError("illegal_transition", "Milestones are paid once the tender is awarded.")
     if settlement.payment_mismatch(tender):
         raise ConflictError("payment_plan_mismatch", "Winning bid differs from locked budget. Payment is disabled until the escrow plan is reconciled.")
+    from app.services.integrity import require_payment_clear
+    require_payment_clear(db,tender.id)
     m = next((m for m in tender.milestones if m.position == position), None)
     if m is None:
         raise AppError(404, "not_found", "Milestone not found")
@@ -276,6 +278,8 @@ def step(db: Session) -> None:
     for tender in db.scalars(select(Tender).where(Tender.status.in_(("open", "reveal", "awarded")))).all():
         if tender.id in _running:
             continue
+        # Serialize the final dispatch check with dispute creation on the same tender.
+        tender = lifecycle.get_tender(db,tender.id,lock=True)
         for kind in KINDS:
             st = state_of(db, tender, kind)
             if st.state != "queued":
@@ -301,6 +305,10 @@ def step(db: Session) -> None:
                             continue
                 values = {"escrow_tx": tender.escrow_tx or ""}
             else:
+                from app.services.integrity import payment_held
+                if payment_held(db,tender.id):
+                    # A queued payment stays queued; no command is launched until resolution.
+                    continue
                 if settlement.payment_mismatch(tender):
                     _fail(db, tender.id, kind, "Winning bid differs from locked budget; payment plan must be reconciled.", st.position)
                     continue
@@ -334,3 +342,4 @@ def step(db: Session) -> None:
                          tx_hash=None, payload={"position": st.position})
             db.commit()
             return
+        db.rollback()

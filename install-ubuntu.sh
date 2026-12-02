@@ -1,8 +1,15 @@
 #!/usr/bin/env bash
 # Install the new Midnight contract/runtime into a separate WSL directory. No sudo needed.
 set -euo pipefail
-FROM="$(cd "$(dirname "$0")" && pwd)/midnight-hello"
+FROM="${2:-$(cd "$(dirname "$0")" && pwd)/midnight-hello}"
 PROJECT="${1:-$HOME/cleantender/midnight-hello-v3}"
+for entry in src scripts contracts package.json yarn.lock tsconfig.json compose.yml; do
+  if [ ! -e "$FROM/$entry" ]; then
+    echo "Incomplete Midnight runtime source: $FROM/$entry is missing." >&2
+    echo "Pass a complete compatible runtime source directory as the second argument." >&2
+    exit 1
+  fi
+done
 for cmd in node yarn compact docker; do
   command -v "$cmd" >/dev/null || { echo "Missing prerequisite: $cmd. Use your existing WSL installation; no packages will be installed by this script." >&2; exit 1; }
 done

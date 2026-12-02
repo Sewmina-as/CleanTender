@@ -51,6 +51,10 @@ def validate_evidence(filename, data):
     elif ext not in ALLOWED or not data.startswith(ALLOWED[ext][1]):
         raise AppError(415,'unsupported_media_type','Use PDF, PNG, JPEG, DOCX or UTF-8 TXT evidence with matching content.')
     if not data: raise AppError(400,'empty_file','Evidence file is empty.')
+    if ext=="docx":
+        from io import BytesIO
+        from app.services.storage import validate_docx
+        validate_docx(BytesIO(data))
 
 def delivery_out(d,db=None):
     result= {'id':d.id, 'summary':d.summary, 'filename':d.filename, 'sha256':d.sha256, 'status':d.status, 'feedback':d.feedback, 'submitted_at':d.submitted_at}
@@ -59,7 +63,7 @@ def delivery_out(d,db=None):
 
 
 def issue_out(i):
-    return {'id':i.id,'tender_id':i.tender_id,'reason':i.reason,'status':i.status,'resolution':i.resolution,'created_at':i.created_at}
+    return {'id':i.id,'tender_id':i.tender_id,'reason':i.reason,'status':i.status,'resolution':i.resolution,'created_at':i.created_at,'formal_dispute':i.formal_dispute,'reporter_id':i.reporter_id,'resolved_at':i.resolved_at,'resolved_by':i.resolved_by}
 
 
 def contract_out(db,t):
@@ -81,7 +85,11 @@ def contract_detail(tid:int, db:Db, who:Who):
     result['buyer_profile']=profile_data(db,t.creator_id)
     result['can_submit']=who.role=='vendor' and who.user_id==t.winning_vendor_id and t.status=='awarded'
     result['can_review']=who.role=='buyer' and who.user_id==t.creator_id and t.status=='awarded'
+    result['escrow_version']=t.escrow_version
+    result['can_audit']=who.role=='auditor' and who.user_id==t.assigned_auditor_id and who.user_id!=t.creator_id and t.status=='awarded' and t.escrow_version==2
     result['milestones']=[{'position':m.position,'status':m.status,'amount_lovelace':m.amount_lovelace,'audit_approved':bool(m.auditor_approved_at),'review_note':m.review_note,'due_at':schedule.due_at if (schedule:=db.get(MilestoneSchedule,m.id)) else None,'approved_at':m.approved_at,'released_at':m.released_at,'release_tx':m.release_tx,'deliveries':[delivery_out(d,db) for d in db.scalars(select(Delivery).where(Delivery.milestone_id==m.id).order_by(Delivery.id.desc())).all()]} for m in t.milestones]
+    from app.services.integrity import payment_held
+    result['payment_held']=payment_held(db,tid)
     result['issues']=[issue_out(i) for i in db.scalars(select(ContractIssue).where(ContractIssue.tender_id==tid).order_by(ContractIssue.id.desc())).all()]
     return result
 
@@ -148,11 +156,15 @@ def return_delivery(tid:int,position:int,body:Note,db:Db,who:Who):
     if m.status!='pending' or not d or d.status!='submitted': raise AppError(409,'review_locked','No pending delivery to return.')
     d.status='returned';d.feedback=body.reason;db.commit();return delivery_out(d,db)
 
+class IssueNote(Note):
+    formal_dispute:bool=False
+
 @router.post('/contracts/{tid}/issues',status_code=201)
-def report(tid:int,body:Note,db:Db,who:Who):
-    authorized(db,tid,who,True)
+def report(tid:int,body:IssueNote,db:Db,who:Who):
+    t=authorized(db,tid,who,True)
     if who.role=='admin': raise AppError(403,'participant_required','Only contract participants may submit a concern.')
-    i=ContractIssue(tender_id=tid,reporter_id=who.user_id,reason=body.reason);db.add(i);db.commit();db.refresh(i);return issue_out(i)
+    if body.formal_dispute and t.status!='awarded': raise AppError(409,'contract_closed','Formal disputes can hold only active contracts.')
+    i=ContractIssue(tender_id=tid,reporter_id=who.user_id,reason=body.reason,formal_dispute=body.formal_dispute);db.add(i);db.commit();db.refresh(i);return issue_out(i)
 
 @router.post('/contracts/{tid}/issues/{iid}/resolve')
 def resolve(tid:int,iid:int,body:Note,db:Db,who:Who):
@@ -161,7 +173,7 @@ def resolve(tid:int,iid:int,body:Note,db:Db,who:Who):
     i=db.get(ContractIssue,iid)
     if not i or i.tender_id!=tid: raise NotFoundError('Issue')
     if i.status!='open': raise AppError(409,'already_resolved','Issue already resolved.')
-    i.status='resolved';i.resolution=body.reason;i.resolved_by=who.user_id;db.commit();return issue_out(i)
+    i.status='resolved';i.resolution=body.reason;i.resolved_by=who.user_id;i.resolved_at=datetime.now(UTC);db.commit();return issue_out(i)
 
 @router.get('/internal/guide/{role}')
 def private_guide(role:str,who:Annotated[Principal,Depends(get_principal)]):
@@ -191,14 +203,27 @@ def alerts(db:Db,who:Who):
                 elif t.winner_bidder_key and t.winner_bidder_key!=b.bidder_key: add(t,'Bid not selected',t.title,f'/tenders/{t.id}')
     conditions={'buyer':Tender.creator_id==who.user_id,'vendor':Tender.winning_vendor_id==who.user_id,'auditor':Tender.assigned_auditor_id==who.user_id,'admin':True}
     if not who.user_id: raise AppError(403,'account_required','Sign in with an account.')
+    from app.services.integrity import payment_held
     for t in db.scalars(select(Tender).where(Tender.status=='awarded',conditions[who.role])).all():
+        held=payment_held(db,t.id)
+        if held: add(t,'Formal dispute — payment hold',t.title,f'/contracts/{t.id}#issues')
         for m in t.milestones:
             latest=db.scalar(select(Delivery).where(Delivery.milestone_id==m.id).order_by(Delivery.id.desc()).limit(1))
-            if who.role=='buyer' and m.status=='pending' and latest and latest.status=='submitted': add(t,'Delivery ready for review',f'{t.title} · milestone {m.position+1}',f'/contracts/{t.id}',str(latest.id))
-            if who.role=='buyer' and m.status=='approved' and m.auditor_approved_at: add(t,'Payment authorized',f'{t.title} · milestone {m.position+1}',f'/tenders/{t.id}#milestones')
-            if who.role=='auditor' and m.status=='approved' and not m.auditor_approved_at: add(t,'Independent review required',f'{t.title} · milestone {m.position+1}',f'/contracts/{t.id}')
-            if who.role=='vendor' and m.status=='pending' and latest and latest.status=='returned': add(t,'Delivery returned for changes',f'{t.title} · milestone {m.position+1}',f'/contracts/{t.id}',str(latest.id))
+            if who.role=='buyer' and m.status=='pending' and latest and latest.status=='submitted': add(t,'Delivery ready for review',f'{t.title} · milestone {m.position+1}',f'/contracts/{t.id}#milestone-{m.position}',str(latest.id))
+            if who.role=='buyer' and m.status=='approved' and m.auditor_approved_at and not held: add(t,'Payment authorized',f'{t.title} · milestone {m.position+1}',f'/tenders/{t.id}#milestones')
+            if who.role=='auditor' and t.escrow_version==2 and t.creator_id!=who.user_id and m.status=='approved' and not m.auditor_approved_at: add(t,'Independent review required',f'{t.title} · milestone {m.position+1}',f'/contracts/{t.id}#milestone-{m.position}')
+            if who.role=='vendor' and m.status=='pending' and latest and latest.status=='returned': add(t,'Delivery returned for changes',f'{t.title} · milestone {m.position+1}',f'/contracts/{t.id}#milestone-{m.position}',str(latest.id))
         if who.role=='admin' and db.scalar(select(ContractIssue.id).where(ContractIssue.tender_id==t.id,ContractIssue.status=='open').limit(1)): add(t,'Open contract concern',t.title,f'/contracts/{t.id}')
+    from app.models.integrity import Qualification
+    from app.core.config import settings
+    from app.services import midnight_jobs
+    cutoff=datetime.now(UTC)+(midnight_jobs.cutoff() if settings.midnight_mode else timedelta(0))
+    if who.role=='auditor':
+        for q,t in db.execute(select(Qualification,Tender).join(Tender,Tender.id==Qualification.tender_id).where(Tender.assigned_auditor_id==who.user_id,Tender.creator_id!=who.user_id,Tender.status=='open',Tender.bidding_end>cutoff,Qualification.status=='pending')):
+            add(t,'Supplier qualification review',t.title,f'/tenders/{t.id}#qualifications',str(q.id))
+    elif who.role=='vendor':
+        for q,t in db.execute(select(Qualification,Tender).join(Tender,Tender.id==Qualification.tender_id).where(Qualification.vendor_id==who.user_id,Qualification.status.in_(['approved','rejected']),public_tender_clause())):
+            add(t,'Supplier eligibility '+q.status,t.title,f'/tenders/{t.id}#qualifications',str(q.id))
     from app.models.apex import TenderQuestion
     if who.role == 'buyer':
         for t in db.scalars(select(Tender).where(Tender.creator_id==who.user_id,Tender.status=='open',Tender.bidding_end>datetime.now(UTC),Tender.id.in_(select(TenderQuestion.tender_id).where(TenderQuestion.answer.is_(None))))):

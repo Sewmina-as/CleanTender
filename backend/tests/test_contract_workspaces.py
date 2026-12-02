@@ -24,7 +24,7 @@ def api(monkeypatch):
     from app.models.midnight_job import MidnightJob
     monkeypatch.setattr(MidnightJob.__table__.c.payload,'type',JSON())
     engine=create_engine('sqlite://',connect_args={'check_same_thread':False},poolclass=StaticPool)
-    Base.metadata.create_all(engine,tables=[Base.metadata.tables[n] for n in ('users','tenders','milestones','bids_index','chain_events','deliveries','contract_issues','business_profiles','notifications','contract_messages','login_limits','relay_jobs','midnight_jobs','account_audit','delivery_attachments','milestone_schedules','tender_bookmarks','tender_questions','tender_visits')])
+    Base.metadata.create_all(engine,tables=[Base.metadata.tables[n] for n in ('users','tenders','milestones','bids_index','chain_events','deliveries','contract_issues','business_profiles','notifications','contract_messages','login_limits','relay_jobs','midnight_jobs','account_audit','delivery_attachments','milestone_schedules','tender_bookmarks','tender_questions','tender_visits','supplier_qualifications')])
     now=datetime.now(UTC)
     with Session(engine) as db:
         for i,role in enumerate(('buyer','vendor','auditor','admin','vendor','buyer','auditor'),1):
@@ -104,6 +104,8 @@ def test_new_bid_bound_to_submitter_and_reveal_proof(api,monkeypatch):
     monkeypatch.setattr(settings,'winner_source','database')
     c,engine=api;secret='e'*64;key=midnight_bidder_key(secret);payout='a'*56
     payload={'bidder_key':key,'commitment':midnight_commitment(2,secret,6000000,payout)}
+    with Session(engine) as db:
+        db.query(BidIndex).filter_by(tender_id=2,vendor_id=2).delete();db.commit()
     assert c.post('/tenders/2/bids',headers=auth(2),json=payload).status_code==201
     assert c.post('/tenders/2/bids',headers=auth(5),json=payload).status_code==409
     with Session(engine) as db:
@@ -133,3 +135,24 @@ def test_marketplace_search_phase_pagination_and_draft_privacy(api):
     first=c.get('/tenders?phase=open&sort=budget&limit=1').json()[0]['id']
     second=c.get('/tenders?phase=open&sort=budget&limit=1&offset=1').json()[0]['id']
     assert first!=second
+
+
+def test_contract_journey_permissions_and_legacy_escrow(api):
+    c,engine=api
+    for uid in (1,2,3,4):
+        record=c.get('/contracts/1',headers=auth(uid)).json()
+        assert record['can_audit'] is (uid==3)
+        assert record['escrow_version']==2
+    assert c.get('/contracts/1',headers=auth(7)).status_code==403
+    with Session(engine) as db:
+        db.get(Tender,1).escrow_version=1;db.commit()
+    assert c.get('/contracts/1',headers=auth(3)).json()['can_audit'] is False
+
+
+def test_action_centre_links_to_exact_milestone(api):
+    c,_=api
+    assert any(a['href']=='/contracts/1#milestone-0' for a in c.get('/my/action-centre',headers=auth(2)).json()['items'] if a['title']=='Submit milestone deliverable')
+    assert c.post('/contracts/1/milestones/0/deliveries',headers=auth(2),data={'summary':'Delivery ready for review'}).status_code==201
+    assert any(a['href']=='/contracts/1#milestone-0' for a in c.get('/my/action-centre',headers=auth(1)).json()['items'] if a['title']=='Delivery ready for review')
+    assert c.post('/tenders/1/milestones/0/approve',headers=auth(1)).status_code==200
+    assert any(a['href']=='/contracts/1#milestone-0' for a in c.get('/my/action-centre',headers=auth(3)).json()['items'] if a['title']=='Independent review required')

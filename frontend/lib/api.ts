@@ -7,6 +7,7 @@ export type Tender = {
   title: string;
   description: string;
   qualification_requirements?: string;
+  integrity_policy?: boolean;
   category: string;
   budget_lovelace: number;
   bidding_end: string;
@@ -58,6 +59,10 @@ export type NewTender = {
   auto_publish?: boolean;
 };
 
+export class ApiError extends Error {
+  constructor(message: string, public readonly status: number) { super(message); this.name = "ApiError"; }
+}
+
 export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   const token = typeof window !== "undefined" ? sessionStorage.getItem("cleantender_token") : null;
   const headers: Record<string, string> = {
@@ -88,7 +93,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
       const body = await res.json();
       message = body?.error?.message ?? body?.detail ?? message;
     } catch {}
-    throw new Error(typeof message === "string" ? message : JSON.stringify(message));
+    throw new ApiError(typeof message === "string" ? message : JSON.stringify(message), res.status);
   }
   return res.json() as Promise<T>;
 }

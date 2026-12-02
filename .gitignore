@@ -27,3 +27,9 @@
 **/.next-demo/
 **/private-state/
 **/wallet-state/
+
+# Local tooling and backup archives
+**/venv/
+**/.ruff_cache/
+*.zip
+!frontend/.env.local.example

@@ -10,16 +10,13 @@ jobs:
     defaults:
       run:
         working-directory: backend
-    env:
-      DATABASE_URL: sqlite://
-      JWT_SECRET: ci-only-fixture-secret-never-use-in-deployment
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
       - run: pip install -r requirements.txt
-      - run: python -m pytest -q
+      - run: python ../tests/run-offline.py
   frontend:
     runs-on: ubuntu-latest
     defaults:
@@ -32,10 +29,22 @@ jobs:
           node-version: '22'
           cache: npm
           cache-dependency-path: frontend/package-lock.json
-      - run: node install-3d.cjs
+      - run: npm ci --include=dev
       - run: node --test tests/*.test.cjs
       - run: npm run build
       - run: npx tsc --noEmit
+  blockchain:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: blockchain
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm test
+      - run: bash -n ../install-ubuntu.sh
   postgres-migration:
     runs-on: ubuntu-latest
     services:

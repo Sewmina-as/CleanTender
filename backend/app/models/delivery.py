@@ -23,6 +23,8 @@ class ContractIssue(Base):
     reporter_id: Mapped[int] = mapped_column(ForeignKey('users.id'))
     reason: Mapped[str] = mapped_column(Text)
     status: Mapped[str] = mapped_column(String(20), default='open')
+    formal_dispute: Mapped[bool] = mapped_column(default=False, server_default='false')
+    resolved_at: Mapped[datetime | None] = mapped_column(DateTime(timezone=True), nullable=True)
     resolution: Mapped[str | None] = mapped_column(Text, nullable=True)
     resolved_by: Mapped[int | None] = mapped_column(nullable=True)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(UTC))

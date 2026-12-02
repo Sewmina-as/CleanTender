@@ -9,7 +9,7 @@ import { postJson } from "./bidReceipt";
 
 const HEX64 = /^[0-9a-f]{64}$/i;
 
-type OpenState = { state: "idle" | "queued" | "running" | "failed" | "done"; error: string | null };
+type OpenState = { state: "idle" | "queued" | "running" | "failed" | "done"; error: string | null; preflight_blocked?: boolean };
 
 /**
  * Opens bidding.
@@ -63,12 +63,14 @@ export default function PublishForm({
   }, [busy, refreshState]);
 
   async function startAutoOpen() {
+    if (open.state === "failed" && !window.confirm("Confirm the operator has checked the service logs and reconciled any previous escrow submission before requesting opening again.")) return;
     setError("");
+    setSaving(true);
     try {
       setOpen(await postJson<OpenState>(`${API_URL}/tenders/${tenderId}/auto-open`, {}));
     } catch (err) {
       setError(err instanceof Error ? err.message : "Could not start.");
-    }
+    } finally { setSaving(false); }
   }
 
   async function handlePublish(e: React.FormEvent) {
@@ -157,12 +159,12 @@ export default function PublishForm({
             <>
               {open.state === "failed" && (
                 <div className="callout" role="alert" style={{ background: "rgba(179,38,30,.08)", color: "#7f1d1d" }}>
-                  <b>Opening failed.</b>
+                  <b>{open.preflight_blocked?"Opening blocked by preflight.":"Opening failed."}</b>
                   <pre style={{ whiteSpace: "pre-wrap", margin: "6px 0 0", fontSize: ".76rem" }}>{open.error}</pre>
                 </div>
               )}
-              <button className="btn" type="button" onClick={startAutoOpen} style={{ marginTop: 16 }}>
-                {open.state === "failed" ? "Try again" : "Open bidding automatically"}
+              <button className="btn" type="button" onClick={startAutoOpen} disabled={saving} style={{ marginTop: 16 }}>
+                {saving?"Requesting…":open.state === "failed" ? "Request opening after operator checks" : "Open bidding automatically"}
               </button>
               {isAdmin && <div style={{ marginTop: 14 }}>
                 <button type="button" className="btn-plain" onClick={() => setShowIds((v) => !v)}>

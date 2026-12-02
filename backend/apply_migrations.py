@@ -40,6 +40,9 @@ with engine.begin() as conn:
     conn.execute(text("ALTER TABLE milestones ADD COLUMN IF NOT EXISTS review_requested_at TIMESTAMPTZ"))
     conn.execute(text("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS assigned_auditor_id INTEGER"))
     conn.execute(text("CREATE INDEX IF NOT EXISTS ix_tenders_assigned_auditor_id ON tenders (assigned_auditor_id)"))
+    conn.execute(text("ALTER TABLE tenders ADD COLUMN IF NOT EXISTS integrity_policy BOOLEAN NOT NULL DEFAULT FALSE"))
+    conn.execute(text("ALTER TABLE contract_issues ADD COLUMN IF NOT EXISTS formal_dispute BOOLEAN NOT NULL DEFAULT FALSE"))
+    conn.execute(text("ALTER TABLE contract_issues ADD COLUMN IF NOT EXISTS resolved_at TIMESTAMPTZ"))
 from app.services.readiness import missing_schema
 with engine.connect() as conn:
     missing = missing_schema(conn)

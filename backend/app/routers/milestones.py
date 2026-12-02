@@ -56,6 +56,8 @@ def released(
             raise AppError(403,"buyer_required","Only the buyer may record a V2 demo payment.")
         if not lifecycle._get_milestone(tender,position).auditor_approved_at:
             raise AppError(409,"auditor_required","The assigned auditor must authorize the milestone first.")
+    from app.services.integrity import require_payment_clear
+    require_payment_clear(db,tender.id)
     from app.core.config import settings
     if settings.profile == "test":
         raise AppError(409,"use_simulation","Use the simulated payment action instead of recording a transaction hash.")

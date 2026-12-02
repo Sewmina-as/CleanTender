@@ -41,6 +41,7 @@ class Tender(Base):
     id: Mapped[int] = mapped_column(primary_key=True)
     title: Mapped[str] = mapped_column(String(200))
     description: Mapped[str] = mapped_column(Text, default="")
+    integrity_policy: Mapped[bool] = mapped_column(default=False, server_default="false")
     qualification_requirements: Mapped[str] = mapped_column(Text, default="", server_default="")
     category: Mapped[str] = mapped_column(String(80), default="general")
     budget_lovelace: Mapped[int] = mapped_column(BigInteger)

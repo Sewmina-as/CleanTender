@@ -68,4 +68,6 @@ def pay(db,tender,position,who):
     m=lifecycle._get_milestone(tender,position)
     if not m.auditor_approved_at: raise AppError(409,'auditor_required','Independent authorization is required.')
     if m.status=='released': return m
+    from app.services.integrity import require_payment_clear
+    require_payment_clear(db,tender.id)
     return lifecycle.mark_milestone_released(db,tender.id,position,None,simulated=True)

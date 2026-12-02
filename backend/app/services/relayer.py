@@ -342,6 +342,33 @@ def _execute(
         raise PermanentRelayError("Demo escrow cannot be relayed to Cardano; publish with a real escrow")
     if chain_actions.state_of(db, tender, "refund").state in ("queued", "running"):
         raise RevealStillOpen()
+    if settings.midnight_mode and getattr(tender,"integrity_policy",False) is True:
+        from app.services.integrity import qualification_required,qualification_for
+        from hashlib import sha256
+        # Do not silently select a different winner if the ledger and local policy disagree.
+        matches=[r for r in info.bids if r.bidder_key.lower()==(info.winner_key or "").lower()]
+        if len(matches)!=1 or matches[0].revealed_amount!=str(bid):
+            raise PermanentRelayError("Final ledger winner row does not match the reported winner")
+        try:
+            revealed=[int(r.revealed_amount) for r in info.bids if r.revealed_amount is not None]
+        except (ValueError,TypeError) as exc:
+            raise PermanentRelayError("Invalid amount in final ledger snapshot") from exc
+        if not revealed or any(n<=0 or n>tender.budget_lovelace for n in revealed) or min(revealed)!=bid:
+            raise PermanentRelayError("Reported winner is inconsistent with final revealed prices")
+        row=db.scalar(select(BidIndex).where(BidIndex.tender_id==tender_id,BidIndex.bidder_key==(info.winner_key or "").lower()))
+        if not row or not row.vendor_id or not row.identity_reveal_verified or row.commitment!=matches[0].commitment.lower() or row.payout_key!=payout:
+            raise PermanentRelayError("Winner account or verified payout binding is unresolved; operator review required")
+        if qualification_required(tender):
+            q=qualification_for(db,tender_id,row.vendor_id)
+            if not q or q.status!="approved": raise PermanentRelayError("Winning account lacks recorded qualification approval")
+        try:
+            unspent=cardano.original_escrow_unspent(escrow_tx)
+        except (cardano.CardanoError,ValueError,TypeError,AttributeError) as exc:
+            raise TransientRelayError("Original escrow consumption could not be verified") from exc
+        if not unspent: raise PermanentRelayError("Original escrow already consumed; reconcile the chain")
+        running_job=db.scalar(select(RelayJob.id).where(RelayJob.tender_id==tender_id,RelayJob.status=="running"))
+        record_event(db,chain="cardano",event_type="relay_preflight_verified",tender_id=tender_id,tx_hash=None,payload={"job_id":running_job,"verified_by":"midnight","winning_bid":bid,"reader_digest":sha256(info.model_dump_json(by_alias=True).encode()).hexdigest(),"escrow_unspent_observed":True,"qualification_checked":qualification_required(tender)})
+        db.commit()
     db.rollback()
     tx_hash = _relay(escrow_tx, info)
     return tx_hash, payout, bid, info

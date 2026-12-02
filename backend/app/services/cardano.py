@@ -6,6 +6,7 @@ Each spent escrow output carries a datum whose last field is the number of miles
 """
 import json
 import logging
+import time
 import urllib.error
 import urllib.request
 from dataclasses import dataclass
@@ -23,8 +24,44 @@ class CardanoError(Exception):
 
 # ----------------------------------------------------------------------------- Blockfrost
 
+# One process-local circuit for authentication failures on read-only requests.
+# No retry suppression for writes: transaction submission is handled separately.
+_auth_block_until = 0.0
+_auth_block_config = None
+PREPROD_URL = "https://cardano-preprod.blockfrost.io/api/v0"
+
+
+def probe_auth() -> dict[str, str]:
+    """Authenticated read, no funds or wallet access; do not return raw errors/keys."""
+    if settings.profile == "test":
+        return {"status": "not configured", "detail": "External checks disabled in test profile."}
+    key = settings.blockfrost_project_id
+    base = settings.blockfrost_base_url.rstrip("/")
+    if base != PREPROD_URL or not key.startswith("preprod"):
+        return {"status": "configuration error", "detail": "Configure a Cardano Preprod project ID and endpoint."}
+    req = urllib.request.Request(base + "/blocks/latest", headers={"project_id": key})
+    try:
+        with urllib.request.urlopen(req, timeout=6) as response:
+            data = json.load(response)
+        if not isinstance(data, dict) or not data.get("hash"):
+            return {"status": "unexpected response", "detail": "Blockfrost did not return a latest block."}
+    except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            return {"status": "authentication failed", "detail": "Blockfrost rejected the project ID. Check credentials and network selection."}
+        if exc.code in (402, 429):
+            return {"status": "quota or rate limit", "detail": "Check Blockfrost quota and rate limits."}
+        return {"status": "unavailable", "detail": f"Blockfrost HTTP {exc.code}."}
+    except (OSError, ValueError):
+        return {"status": "unavailable", "detail": "Blockfrost read failed. Check connectivity and provider status."}
+    return {"status": "authenticated", "detail": "Latest Preprod block retrieved. Wallet funding and transaction finality remain unverified."}
+
+
 def _get(path: str) -> dict | None:
     """GET from Blockfrost. Returns None when the transaction is not there (yet)."""
+    global _auth_block_until, _auth_block_config
+    config = (settings.blockfrost_base_url, settings.blockfrost_project_id)
+    if _auth_block_config == config and time.monotonic() < _auth_block_until:
+        raise CardanoError("Blockfrost authentication rejected; read requests paused briefly. Check project ID.")
     if not settings.blockfrost_project_id:
         raise CardanoError("BLOCKFROST_PROJECT_ID is not set in .env")
     request = urllib.request.Request(
@@ -35,6 +72,9 @@ def _get(path: str) -> dict | None:
         with urllib.request.urlopen(request, timeout=20) as response:
             return json.loads(response.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
+        if exc.code in (401, 403):
+            _auth_block_config = config
+            _auth_block_until = time.monotonic() + 120
         if exc.code == 404:
             return None
         raise CardanoError(f"Blockfrost answered {exc.code} for {path}")
@@ -85,6 +125,8 @@ def _decode(data: bytes, pos: int):
             size = {24: 1, 25: 2, 26: 4, 27: 8}.get(info)
             if size is None:
                 raise ValueError("unsupported CBOR length")
+            if pos + size > len(data):
+                raise ValueError("truncated CBOR length")
             length = int.from_bytes(data[pos:pos + size], "big")
             pos += size
 
@@ -100,6 +142,8 @@ def _decode(data: bytes, pos: int):
                 if chunk is _BREAK:
                     return chunks, pos
                 chunks += chunk
+        if pos + length > len(data):
+            raise ValueError("truncated CBOR bytes")
         return data[pos:pos + length], pos + length
     if major == 4:  # array
         items = []
@@ -137,8 +181,18 @@ class EscrowDatum:
 
 def decode_datum(cbor_hex: str) -> EscrowDatum:
     """Reads the escrow datum: buyer, auditor, vendor (option), milestones, paid."""
-    value, _ = _decode(bytes.fromhex(cbor_hex), 0)
-    if not isinstance(value, Constr) or value.index != 0 or len(value.fields) != 5:
+    try:
+        data = bytes.fromhex(cbor_hex)
+        value, end = _decode(data, 0)
+    except (IndexError, TypeError, ValueError, RecursionError) as exc:
+        raise CardanoError("The escrow datum contains invalid CBOR.") from exc
+    if (
+        end != len(data)
+        or not isinstance(value, Constr)
+        or value.index != 0
+        or not isinstance(value.fields, list)
+        or len(value.fields) != 5
+    ):
         raise CardanoError("The escrow datum does not have the expected shape.")
     _buyer, _auditor, vendor, milestones, paid = value.fields
     if not isinstance(vendor, Constr) or not isinstance(milestones, list) or not isinstance(paid, int):
@@ -175,12 +229,9 @@ def escrow_state(escrow_tx: str, awarded_tx: str) -> EscrowState | None:
     if not spends(award, escrow_tx, lock_output["output_index"]):
         raise CardanoError("Award does not spend the original escrow output")
     releases: list[tuple[int, str]] = []
-    tx = awarded_tx
+    tx, data = awarded_tx, award
     expected_plan = None
     for _ in range(MAX_HOPS):
-        data = _get(f"/txs/{tx}/utxos")
-        if data is None:
-            return None
         outputs = [o for o in data.get("outputs", []) if o.get("address") == address and o.get("inline_datum")]
         if not outputs:
             if expected_plan is None or len(releases) != len(expected_plan):
@@ -207,5 +258,5 @@ def escrow_state(escrow_tx: str, awarded_tx: str) -> EscrowState | None:
         if not spends(next_tx, tx, output["output_index"]):
             raise CardanoError("Reported transaction did not spend the expected escrow output")
         releases.append((datum.paid, spent_by))  # spending this output paid milestone number datum.paid
-        tx = spent_by
+        tx, data = spent_by, next_tx
     raise CardanoError("The escrow history is longer than expected.")

@@ -1,5 +1,6 @@
 "use client";
 import {useEffect,useState} from "react";
+import QualificationPanel from "../../components/QualificationPanel";
 import ParticipationStatus from "../../components/ParticipationStatus";
 import Clarifications from "../../components/Clarifications";
 import BookmarkButton from "../../components/BookmarkButton";
@@ -39,7 +40,7 @@ async function getChainConfig(): Promise<ChainConfig> {
   return res.json();
 }
 
-const STEPS = ["draft", "open", "reveal", "waiting", "awarded", "completed"] as const;
+const STEPS = ["draft", "open", "reveal", "waiting", "awarded", "execution", "completed"] as const;
 const ada = (n: number) => (n / 1_000_000).toLocaleString("en-US", { maximumFractionDigits: 2 });
 const when = (iso: string) => new Date(iso).toLocaleString("en-GB", { dateStyle: "medium", timeStyle: "short" });
 const short = (h: string) => `${h.slice(0, 10)}…${h.slice(-6)}`;
@@ -99,7 +100,7 @@ export default function TenderPage(){
 
   // The worker updates the status every few seconds, so go by the deadlines themselves.
   const phase=phaseOf(tender,now);
-  const step=STEPS.indexOf(phase as (typeof STEPS)[number]);
+  const step=STEPS.indexOf(phase==="awarded"?"execution":phase as (typeof STEPS)[number]);
   const biddingClosed = now >= new Date(tender.bidding_end).getTime();
   const revealClosed = now >= new Date(tender.reveal_end).getTime();
   const canBid = tender.status === "open" && !biddingClosed;
@@ -127,10 +128,12 @@ export default function TenderPage(){
         eyebrow={tender.category}
         title={tender.title}
         intro={`Tender #${tender.id} · ${tender.category}`}
-        actions={<span className={`dash-status status-${phase}`}>{phase==="waiting"?"Awaiting outcome":phase}</span>}
+        actions={<span className={`dash-status status-${phase}`}>{phase==="waiting"?"Awaiting outcome":phase==="awarded"?"Contract in progress":phase}</span>}
       />
 
       {user&&published&&<ParticipationStatus key={`${viewer}:${tenderId}`} id={tenderId} role={user.role}/>}
+      {user&&(tender.status==="awarded"||tender.status==="completed")&&(ownBuyer||assignedAuditor||isVendor||user.role==="admin")&&<ContractAward key={`${user.id}:${tender.id}`} tenderId={tender.id} role={user.role} userId={user.id}/>}
+      {tender.integrity_policy&&Boolean(tender.qualification_requirements?.trim())&&user&&(user.role==="vendor"||user.role==="admin"||(user.role==="auditor"&&user.id===tender.assigned_auditor_id))&&tender.status!=="draft"&&<QualificationPanel key={`${user.id}:${tenderId}`} tenderId={tenderId} role={user.role} open={tender.status==="open"&&now<Date.parse(tender.bidding_end)-(onMidnight?(chain.midnight_cutoff_minutes??0)*60000:0)}/>}
       <nav className="detail-tabs" aria-label="Tender sections">{tabs.filter(t=>(t.id!=="tender-actions"||hasActions)&&(t.id!=="clarifications"||published)).map(t=><button key={t.id} type="button" aria-current={activeView===t.id?"page":undefined} onClick={()=>selectView(t.id)} className={activeView===t.id?"selected":""}><UiIcon name={t.icon}/>{t.label}</button>)}</nav>
       <div className="detail-content">
       {published&&<><BookmarkButton id={tenderId}/><Link className="dash-secondary" href={`/tenders/${tenderId}/report`}><UiIcon name="approvals"/> Procurement trust report ↗</Link></>}
@@ -145,7 +148,7 @@ export default function TenderPage(){
         <ol className="stepper" data-phase={phase} aria-label="Tender progress">
           {STEPS.map((s, i) => (
             <li key={s} className={i < step ? "done" : i === step ? "now" : ""} aria-current={i === step ? "step" : undefined}>
-              {s==="waiting"?"Verifying":s}
+              {s==="waiting"?"Verifying":s==="execution"?"Contract execution":s}
             </li>
           ))}
         </ol>
@@ -160,7 +163,6 @@ export default function TenderPage(){
         <div><span className="eyebrow">Reveal ends</span><b>{when(tender.reveal_end)}</b></div>
         {biddingClosed && tender.winning_bid != null && <div><span className="eyebrow">Winning bid</span><b>{ada(tender.winning_bid)} ADA</b></div>}
       </div>
-        {user&&(tender.status==="awarded"||tender.status==="completed")&&<ContractAward key={`${user.id}:${tender.id}`} tenderId={tender.id} role={user.role} userId={user.id}/>}
         <div className="detail-overview-grid"><article className="dash-panel"><h2>About this tender</h2><p className="tender-description">{tender.description||"No description has been provided."}</p></article><article className="dash-panel"><h2>Supplier qualifications</h2><p className="tender-description">{tender.qualification_requirements||"No additional qualifications have been published."}</p></article><article className="dash-panel"><h2>At a glance</h2><div className="detail-counts"><div><b>{bidSummary.indexed}</b><span>Indexed bids</span></div><div><b>{milestones.length}</b><span>Milestones</span></div><div><b>{docs.length}</b><span>Documents</span></div></div><p className="muted">{tender.assigned_auditor_id!=null?`Independent auditor assigned · account #${tender.assigned_auditor_id}`:"An auditor will be assigned during eligible tender opening."}</p><Link className="dash-link" href="/guide">Understand the process <UiIcon name="arrow" size={16}/></Link></article></div>
       </section>
       <section hidden={activeView!=="tender-actions"} className="detail-view tender-actions-area"><div className="detail-section-head"><h2>What you can do</h2><p>Available actions depend on your account and the tender stage.</p></div>
@@ -183,7 +185,7 @@ export default function TenderPage(){
         <CancelPanel tenderId={tenderId} status={tender.status} creatorId={tender.creator_id} />
       )}
       {isVendor && (!onMidnight || webMidnight) && canBid && (
-        <BidForm key={`${user?.id}:${tenderId}`} tenderId={tenderId} midnight={webMidnight} simulated={chain.profile==="test"} biddingEnd={tender.bidding_end} cutoffMinutes={cutoff} minimumBid={tender.minimum_bid_lovelace ?? 1} budget={tender.budget_lovelace} />
+        <BidForm key={`${user?.id}:${tenderId}`} tenderId={tenderId} requiresQualification={Boolean(tender.integrity_policy&&tender.qualification_requirements?.trim())} midnight={webMidnight} simulated={chain.profile==="test"} biddingEnd={tender.bidding_end} cutoffMinutes={cutoff} minimumBid={tender.minimum_bid_lovelace ?? 1} budget={tender.budget_lovelace} />
       )}
       {isVendor && (!onMidnight || webMidnight) && canReveal && (
         <RevealForm key={`${user?.id}:${tenderId}`} tenderId={tenderId} revealEnd={tender.reveal_end} midnight={webMidnight} cutoffMinutes={cutoff} />

@@ -6,13 +6,13 @@ scripts. It never holds a private key and never decides who wins.
 
 ## Python and virtual environment
 
-Use **`.venv`** and delete the other one (`venv`). Python 3.14 is what you have installed.
+Use **`.venv`**. CI and the Docker image use Python 3.12.
 
 ```powershell
 cd D:\Workspace\CleanTender\backend
-py -3.14 -m venv .venv
+py -3.12 -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements-dev.txt
+pip install -r requirements.txt
 ```
 
 Copy `.env.example` to `.env` and edit it. `.env` is read once at startup: restart the API and
@@ -20,25 +20,15 @@ the worker after editing it. Never commit it.
 
 ## Database and migrations
 
-```powershell
-alembic current            # live database: must say 0007 (the head)
-alembic upgrade head       # on the live database this does nothing: it is already at 0007
-alembic downgrade base     # scratch databases only
-```
-
-`alembic upgrade head` on an EMPTY database builds the whole schema. Never `stamp`, drop or
-re-run anything against the live database. Revisions 0001 to 0007 are the original history
-and build the live schema completely. New changes start at 0008.
-
-**Prove the migrations against the live database first** (read only on live):
+From the backend directory, apply the release schema to the PostgreSQL database
+configured for your profile. Back up existing data before migrating.
 
 ```powershell
-python scripts/verify_migrations.py --pg-bin "C:/Program Files/PostgreSQL/17/bin"
+python apply_migrations.py
 ```
 
-It builds a scratch database from the migrations, diffs `pg_dump --schema-only` of both at the
-live revision, runs `alembic check` and a full downgrade, then drops the scratch database.
-Back up the live database (`pg_dump`) before running `alembic upgrade head` on it.
+This script is used by the Windows launcher and CI. Alembic files retain the
+original revision history.
 
 ## Run
 
@@ -47,16 +37,17 @@ uvicorn app.main:app --reload          # http://localhost:8000/docs
 python -m app.workers.run              # second terminal
 ```
 
-## Test and lint
+## Test
 
-Create nothing by hand: the tests create `cleantender_test` (the name must end in `_test`) and
-never touch the live database or a real chain (subprocess and Blockfrost are mocked).
+Run the release suite from the backend directory. The runner uses an isolated
+SQLite fixture with deployment settings excluded.
 
 ```powershell
-$env:TEST_DATABASE_URL = "postgresql+psycopg://USER:PASSWORD@localhost:5432/cleantender_test"
-pytest
-ruff check .
+python ../tests/run-offline.py
 ```
+
+The older PostgreSQL integration suite reflects an earlier API and schema. CI
+checks the current PostgreSQL release migration in a separate job.
 
 ## What the worker does every `WORKER_INTERVAL_SECONDS`
 
@@ -86,9 +77,14 @@ See `docs/READER_CONTRACT.md` (reader change still to do) and `docs/FRONTEND_NOT
 
 ## Docker
 
+Build from the backend directory. Pass your legacy settings file through
+`--env-file`, or supply the environment and matching profile file for an explicit
+`CT_PROFILE`. The database host must be reachable from inside the container.
+
 ```powershell
-docker build --target api -t cleantender-api .
-docker build --target worker -t cleantender-worker .
+docker build -t cleantender-api .
+docker run --rm --env-file .env cleantender-api python apply_migrations.py
+docker run --rm --env-file .env -p 127.0.0.1:8000:8000 -v cleantender-documents:/srv/storage cleantender-api
 ```
-Run `alembic upgrade head` as a release step. The worker image still needs Node and the relayer
-scripts (WS4).
+
+Configure the relayer runtime separately for chain-enabled workers.

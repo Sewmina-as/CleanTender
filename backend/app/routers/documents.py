@@ -64,7 +64,7 @@ def download_document(document_id: int, db: DbSession, who: Annotated[Principal,
     path = storage.resolve_path(doc.storage_path)  # built from our own stored name only
     if not path.is_file():
         raise NotFoundError("File")
-    return FileResponse(path, media_type=doc.content_type, filename=doc.filename)
+    return FileResponse(path, media_type=doc.content_type, filename=doc.filename, headers={"X-Content-Type-Options":"nosniff","Cache-Control":"no-store"})
 
 
 @router.delete("/documents/{document_id}")

@@ -4,6 +4,8 @@ import hashlib
 import os
 import re
 import uuid
+import zipfile
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import BinaryIO
@@ -24,6 +26,28 @@ ALLOWED: dict[str, tuple[str, bytes]] = {
         b"PK\x03\x04",
     ),
 }
+
+
+def validate_docx(stream: BinaryIO) -> None:
+    """Bounded OOXML container inspection, not a malware scanner."""
+    try:
+        with zipfile.ZipFile(stream) as z:
+            rows=z.infolist()
+            names={r.filename for r in rows}
+            if len(rows)>500 or len(names)!=len(rows) or not {'[Content_Types].xml','word/document.xml','_rels/.rels'} <= names:
+                raise ValueError('not a bounded Word document')
+            if sum(r.file_size for r in rows)>64*1024*1024:
+                raise ValueError('expanded size exceeds limit')
+            for r in rows:
+                name=r.filename
+                low=name.lower()
+                if (name.startswith('/') or '\\' in name or ':' in name or '..' in name.split('/')
+                    or r.flag_bits & 1 or stat.S_ISLNK(r.external_attr >> 16)
+                    or r.file_size>32*1024*1024 or (r.file_size>1024*1024 and r.file_size>200*max(1,r.compress_size))
+                    or 'vbaproject' in low or low.startswith(('word/embeddings/','word/activex/'))):
+                    raise ValueError('unsafe document container')
+    except (OSError,ValueError,zipfile.BadZipFile,RuntimeError) as exc:
+        raise AppError(415,'unsupported_media_type','DOCX must be a bounded, non-encrypted Word document without embedded objects or macros.') from exc
 
 
 @dataclass(frozen=True)
@@ -80,6 +104,9 @@ def save_upload(stream: BinaryIO, client_filename: str | None) -> StoredFile:
                 out.write(chunk)
         if size == 0:
             raise AppError(422, "validation_error", "File is empty")
+        if ext == "docx":
+            with temp.open("rb") as source:
+                validate_docx(source)
         os.replace(temp, final)
     except BaseException:
         temp.unlink(missing_ok=True)

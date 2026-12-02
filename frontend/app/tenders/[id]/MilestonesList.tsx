@@ -72,7 +72,8 @@ export default function MilestonesList({
   const isAwarded = tenderStatus === "awarded";
   // Only the tender's buyer (or an admin) sees approve / release; everyone else gets a read-only view.
   const canManage = isAwarded && canManageTender(user, creatorId) && (escrowVersion !== 2 || user?.role === "buyer");
-  const isCompleted = tenderStatus === "completed" || (milestones.length > 0 && milestones.every((m) => m.status === "released"));
+  const isCompleted = tenderStatus === "completed";
+  const awaitingCompletion = !isCompleted && milestones.length > 0 && milestones.every(m=>m.status === "released");
 
   async function handleApprove(position: number) {
     setError("");
@@ -150,6 +151,7 @@ export default function MilestonesList({
         </div>
       )}
 
+      {awaitingCompletion&&<div className="callout info" role="status">All milestones are marked released. Awaiting the recorded final completion state.</div>}
       {actions?.payment_plan_mismatch && <p role="alert" className="err">Payment blocked: the confirmed winning price does not match the escrow payment plan. Operator reconciliation is required.</p>}
       {error && <p role="alert" className="err" style={{ marginBottom: 16 }}>{error}</p>}
 

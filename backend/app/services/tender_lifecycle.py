@@ -90,6 +90,10 @@ def _chain_ref(value: str | None, name: str) -> tuple[str, bool]:
 
 
 def _open(db: Session, tender: Tender, escrow_tx: str | None, midnight_contract: str | None) -> None:
+    from app.services.integrity import qualification_required
+    if qualification_required(tender) and tender.assigned_auditor_id is None:
+        from app.services import auditor_assignment
+        auditor_assignment.assign(db,tender)
     tender.escrow_tx, fake_escrow = _chain_ref(escrow_tx, "escrow_tx")
     tender.midnight_contract, fake_contract = _chain_ref(midnight_contract, "midnight_contract")
     transition(tender, "open")
@@ -112,7 +116,7 @@ def create_tender(db: Session, data: TenderCreate, creator_id: int | None = None
     if data.bidding_end <= utcnow():
         raise _bad("bidding_end must be in the future")
     tender_data = data.model_dump(exclude={"milestones", "auto_publish"})
-    tender = Tender(**tender_data, creator_id=creator_id)
+    tender = Tender(**tender_data, creator_id=creator_id, integrity_policy=True)
     db.add(tender)
     db.flush()
     _set_plan(db, tender, data.milestones)

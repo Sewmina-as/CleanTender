@@ -6,20 +6,7 @@ $Root=$PSScriptRoot
 $Python="$Root\backend\.venv\Scripts\python.exe"
 if (-not (Test-Path $Python)) { throw 'Activate/install the backend virtual environment first.' }
 function Check([scriptblock]$cmd) { & $cmd; if ($LASTEXITCODE -ne 0) { throw "Check failed ($LASTEXITCODE)" } }
-$Scratch=Join-Path ([IO.Path]::GetTempPath()) ("ct-v1-check-"+[Guid]::NewGuid().ToString('N'))
-# Copy only tests and application code, never .env or a persistent database.
-New-Item -ItemType Directory -Path $Scratch | Out-Null
-try {
-    Copy-Item "$Root\backend\app" $Scratch -Recurse
-    Copy-Item "$Root\backend\tests" $Scratch -Recurse
-    # Python tests run with a controlled environment and no local .env.
-    $env:CT_V1_TEST_DIR=$Scratch
-    $env:CT_V1_PYTHON=$Python
-    Check { & $Python "$Root\tests\run-offline.py" }
-} finally {
-    Remove-Item Env:CT_V1_TEST_DIR,Env:CT_V1_PYTHON -ErrorAction SilentlyContinue
-    Remove-Item -LiteralPath $Scratch -Recurse -Force
-}
+Check { & $Python "$Root\tests\run-offline.py" }
 Push-Location "$Root\frontend"
 try {
     Check { node --test tests/*.test.cjs }

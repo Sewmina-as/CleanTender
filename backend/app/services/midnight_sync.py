@@ -43,6 +43,7 @@ def apply_bids(db: Session, tender_id: int, rows: list[midnight.MidnightBid]) ->
             bid.commitment = commitment
             bid.vendor_id = None
             bid.identity_reveal_verified = False
+            bid.payout_key = None
         # A ledger observation is authoritative, including jobs whose response was lost.
         for job in db.scalars(select(MidnightJob).where(MidnightJob.tender_id == tender_id,
             MidnightJob.bidder_key == key, MidnightJob.status.in_(("pending", "failed")))).all():

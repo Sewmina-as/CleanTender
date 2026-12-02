@@ -182,15 +182,9 @@ def plan_milestone(tid:int,position:int,body:ScheduleIn,db:Db,who:Who):
 @router.post('/admin/system-health/check-cardano')
 def check_cardano(db:Db,who:Annotated[Principal,Depends(require_roles('admin'))]):
     account(who)
-    if settings.profile=='test' or not settings.blockfrost_project_id:return {'status':'not configured','detail':'External checks disabled or unavailable.'}
-    import urllib.request,json
-    try:
-        r=urllib.request.Request(settings.blockfrost_base_url.rstrip('/')+'/health',headers={'project_id':settings.blockfrost_project_id})
-        with urllib.request.urlopen(r,timeout=6) as response:
-            payload=json.load(response)
-        return {'status':'responding' if payload.get('is_healthy') else 'degraded','detail':'Blockfrost health response; this does not verify escrow funds or finality.'}
-    except Exception:
-        return {'status':'unreachable','detail':'Blockfrost health request failed. Verify credentials and network on the host.'}
+    from app.services.cardano import probe_auth
+    return probe_auth()
+
 
 @router.get('/public/award-summary')
 def public_award_summary(db:Db):

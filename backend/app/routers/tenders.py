@@ -131,7 +131,10 @@ def cancel_tender(tender_id: int, db: DbSession, who: Buyer) -> Tender:
 
 
 def _open_state(state: auto_open.OpenState) -> dict[str, object]:
-    return {"state": state.state, "error": "Opening requires operator reconciliation. Inspect service logs before retrying." if state.error else None, "since": state.since}
+    message = None
+    if state.error:
+        message = ("Cardano authentication/connectivity preflight blocked this attempt before command launch. Ask the operator to check Blockfrost and reconcile any earlier attempt." if state.preflight_blocked else "Opening requires operator reconciliation. Inspect service logs before retrying.")
+    return {"state": state.state, "error": message, "since": state.since, "preflight_blocked": state.preflight_blocked}
 
 
 @router.get("/{tender_id}/auto-open")

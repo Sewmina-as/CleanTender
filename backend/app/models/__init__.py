@@ -14,3 +14,5 @@ from app.models.delivery import Delivery, ContractIssue  # noqa: F401
 from app.models.nexus import Notification, BusinessProfile, ContractMessage, LoginLimit  # noqa: F401
 from app.models.nexus import DeliveryAttachment, MilestoneSchedule  # noqa: F401
 from app.models.apex import TenderBookmark, TenderQuestion, TenderVisit  # noqa: F401
+
+from app.models.integrity import Qualification  # noqa: F401

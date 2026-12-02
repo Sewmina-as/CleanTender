@@ -165,3 +165,59 @@ def test_health_reports_observed_failure_not_fake_health(tmp_path,monkeypatch):
     readiness.heartbeat('running',current_step='step_run_jobs')
     assert readiness.midnight_status()[0]=='last read failed'
     assert readiness.midnight_status(datetime.now(UTC)+timedelta(hours=1))[0]=='read evidence stale'
+
+
+def test_preprod_auth_probe_and_admin_privacy(api,monkeypatch):
+    import io
+    import urllib.error
+    c,_=api
+    monkeypatch.setattr(settings,'blockfrost_project_id','preprod'+'x'*32)
+    monkeypatch.setattr(settings,'blockfrost_base_url',cardano.PREPROD_URL)
+    probe=Mock(return_value=io.BytesIO(b'{"hash":"abc"}'))
+    monkeypatch.setattr(cardano.urllib.request,'urlopen',probe)
+    url='/admin/system-health/check-cardano'
+    assert c.post(url,headers=auth(2)).status_code==403
+    probe.assert_not_called()
+    r=c.post(url,headers=auth(4));assert r.status_code==200 and r.json()['status']=='authenticated'
+    assert settings.blockfrost_project_id not in r.text
+    assert probe.call_args.args[0].full_url.endswith('/blocks/latest')
+    probe.side_effect=urllib.error.HTTPError('https://example.test',403,'bad key',None,None)
+    r=c.post(url,headers=auth(4));assert r.json()['status']=='authentication failed'
+    assert settings.blockfrost_project_id not in r.text
+
+
+def test_blockfrost_read_auth_backoff(monkeypatch):
+    import io
+    import urllib.error
+    monkeypatch.setattr(settings,'blockfrost_project_id','preprod'+'y'*32)
+    monkeypatch.setattr(cardano,'_auth_block_config',None)
+    monkeypatch.setattr(cardano,'_auth_block_until',0)
+    clock=Mock(return_value=100.0);monkeypatch.setattr(cardano.time,'monotonic',clock)
+    req=Mock(side_effect=urllib.error.HTTPError('https://example.test',403,'bad key',None,None))
+    monkeypatch.setattr(cardano.urllib.request,'urlopen',req)
+    with pytest.raises(cardano.CardanoError,match='403'):cardano._get('/txs/a/utxos')
+    with pytest.raises(cardano.CardanoError,match='paused'):cardano._get('/txs/b/utxos')
+    assert req.call_count==1
+    clock.return_value=221.0;req.side_effect=None;req.return_value=io.BytesIO(b'{"outputs":[]}')
+    assert cardano._get('/txs/b/utxos')=={'outputs':[]}
+    assert req.call_count==2
+
+
+def test_opening_preflight_never_launches_command_on_auth_failure(api,monkeypatch):
+    from app.models.chain_event import ChainEvent
+    _,engine=api
+    monkeypatch.setattr(settings,'winner_source','midnight')
+    monkeypatch.setattr(settings,'open_tender_command','node open-tender.mjs {tender}')
+    monkeypatch.setattr(cardano,'probe_auth',lambda:{'status':'authentication failed','detail':'Check project ID.'})
+    popen=Mock();monkeypatch.setattr(auto_open.subprocess,'Popen',popen)
+    with Session(engine) as db:
+        t=db.get(Tender,2);t.status='draft';db.commit()
+        auto_open.request(db,t);auto_open.step(db)
+        state=auto_open.state_of(db,t);assert state.state=='failed' and state.preflight_blocked
+        assert 'before command launch' in state.error
+    popen.assert_not_called()
+
+
+def test_opening_diagnostic_preserves_root_error(tmp_path):
+    f=tmp_path/'open.log';f.write_text('Error: invalid project ID\n'+'\n'.join(f'frame {i}' for i in range(30)))
+    assert 'Error: invalid project ID' in auto_open._tail(str(f))

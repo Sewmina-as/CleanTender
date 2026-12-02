@@ -23,7 +23,7 @@ def trust_report(tender_id: int, db: Annotated[Session, Depends(get_db)]):
         raise AppError(404, 'not_found', 'No published report for this tender.')
     now = datetime.now(UTC)
     events = list(db.scalars(select(ChainEvent).where(ChainEvent.tender_id == t.id,
-        ChainEvent.event_type.in_(['tender_published','winner_relayed','simulated_award','milestone_released','simulated_milestone_released','escrow_refunded','simulated_no_winner'])).order_by(ChainEvent.id)))
+        ChainEvent.event_type.in_(['tender_published','winner_relayed','simulated_award','milestone_released','simulated_milestone_released','escrow_refunded','simulated_no_winner','relay_preflight_verified'])).order_by(ChainEvent.id)))
     published = next((e for e in events if e.event_type == 'tender_published'), None)
     if t.status == 'cancelled' and not published and not t.escrow_tx:
         raise AppError(404, 'not_found', 'No published report for this tender.')
@@ -57,7 +57,8 @@ def trust_report(tender_id: int, db: Annotated[Session, Depends(get_db)]):
             'payment_state': 'recorded' if recorded else 'simulated' if simulated else 'unverified_record' if m.status == 'released' else 'pending',
             'transaction': tx(m.release_tx) if recorded else None})
     refund = next((e for e in events if e.event_type == 'escrow_refunded' and tx(e.tx_hash)), None) if t.status == 'cancelled' else None
-    return {'report_version': 1, 'tender_id': t.id, 'title': t.title, 'status': t.status,
+    preflight = next((e for e in reversed(events) if e.event_type=='relay_preflight_verified' and award and award.payload.get('job_id') is not None and e.payload.get('job_id')==award.payload.get('job_id') and e.id<award.id),None)
+    return {'report_version': 2, 'relay_preflight_recorded':bool(preflight), 'relay_preflight_digest':preflight.payload.get('reader_digest') if preflight else None, 'tender_id': t.id, 'title': t.title, 'status': t.status,
         'generated_at': now.isoformat(), 'mode': mode, 'budget_lovelace': t.budget_lovelace,
         'winning_bid': t.winning_bid if award_visible else None,
         'budget_difference_lovelace': t.budget_lovelace-t.winning_bid if award_visible else None,

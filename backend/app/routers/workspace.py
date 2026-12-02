@@ -131,8 +131,7 @@ def action_centre(db:Db,who:Member):
         result.append({'tender_id':t.id,'title':title,'text':detail or t.title,'href':href,'deadline':deadline})
     # Existing contract tasks, but not historical awards or losing outcomes.
     for a in alerts(db,who):
-        if a['title'] in ('Award recorded','Bid not selected','Reveal your bid','Supplier clarification pending','Clarification answered'): continue
-        if a['title'] in ('Delivery ready for review','Independent review required','Delivery returned for changes'): a['href']=f"/contracts/{a['tender_id']}#deliverables"
+        if a['title'] in ('Award recorded','Bid not selected','Reveal your bid','Supplier clarification pending','Clarification answered','Supplier eligibility approved','Supplier eligibility rejected'): continue
         if a['title']=='Open contract concern': a['href']=f"/contracts/{a['tender_id']}#issues"
         result.append({**a,'deadline':None})
     if who.role=='buyer':
@@ -153,7 +152,7 @@ def action_centre(db:Db,who:Member):
                 if settings.midnight_mode: deadline-=midnight_jobs.cutoff()
                 if now<deadline: add(t,{'reveal required':'Reveal your bid','reveal failed':'Review failed reveal','bid failed':'Review failed submission'}[state],f'/tenders/{t.id}#tender-actions',deadline)
         for m,t in db.execute(select(Milestone,Tender).join(Tender,Tender.id==Milestone.tender_id).where(Tender.winning_vendor_id==user_id,Tender.status=='awarded',Milestone.status=='pending',~Milestone.id.in_(select(Delivery.milestone_id)))):
-            add(t,'Submit milestone deliverable',f'/contracts/{t.id}#deliverables',detail=f'{t.title} · milestone {m.position+1}')
+            add(t,'Submit milestone deliverable',f'/contracts/{t.id}#milestone-{m.position}',detail=f'{t.title} · milestone {m.position+1}')
     if who.role=='auditor' and settings.auditor_user_id==user_id:
         for m,t in db.execute(select(Milestone,Tender).join(Tender,Tender.id==Milestone.tender_id).where(Tender.status=='awarded',Tender.escrow_version==2,Tender.assigned_auditor_id.is_(None),Tender.creator_id!=user_id,Milestone.status=='approved',Milestone.auditor_approved_at.is_(None))):
             add(t,'Independent review required',f'/tenders/{t.id}#milestones',detail=f'{t.title} · milestone {m.position+1}')

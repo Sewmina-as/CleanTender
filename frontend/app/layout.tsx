@@ -9,6 +9,7 @@ import "./apex.css";
 import "./ledger-3d.css";
 import "./trust-report.css";
 import "./workspace-refinement.css";
+import "./journey.css";
 import ExperienceProvider from "./components/ExperienceProvider";
 import {brand} from "@/content/site";
 import SiteFooter from "./components/SiteFooter";

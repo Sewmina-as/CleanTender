@@ -101,6 +101,7 @@ class TenderOut(BaseModel):
     title: str
     description: str
     qualification_requirements: str = ""
+    integrity_policy: bool = False
     category: str
     budget_lovelace: int
     bidding_end: datetime

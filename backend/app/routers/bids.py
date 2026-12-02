@@ -140,6 +140,8 @@ def submit_bid(
             BidIndex.bidder_key == bidder_key,
         )
     )
+    if existing and getattr(tender,"integrity_policy",False) is True and existing.vendor_id is None:
+        raise ConflictError("bid_exists", "This ledger bidder key has no account association; contact the operator.")
     if existing and existing.vendor_id is not None and existing.vendor_id != _vendor.user_id:
         raise ConflictError("bid_exists", "This bidder key is already reserved.")
     if existing and existing.commitment != commitment:
@@ -163,6 +165,8 @@ def submit_bid(
             db.commit()
         return _public_bid(existing, tender, now)
 
+    from app.services.integrity import require_new_bid
+    require_new_bid(db,tender,_vendor.user_id,bidder_key)
     bid = BidIndex(
         tender_id=tender_id,
         bidder_key=bidder_key,
@@ -324,6 +328,9 @@ def _reveal_on_midnight(db: Session, tender, secret: str, body: BidRevealRequest
     if body.amount_lovelace > tender.budget_lovelace:
         raise AppError(400, "over_budget", "This bid is above the tender budget and is not valid.")
     bid.identity_reveal_verified = bid.vendor_id is not None and bid.vendor_id == vendor_id
+    # The verified commitment binds this payout before the external command.
+    # Public serializers still suppress it until a valid reveal is observed.
+    bid.payout_key = body.payout_key.lower()
     db.add(MidnightJob(tender_id=tender.id, bidder_key=key, kind="reveal",
                        payload={"secret": secret, "amount": body.amount_lovelace, "payout": body.payout_key.lower()}))
     db.commit()

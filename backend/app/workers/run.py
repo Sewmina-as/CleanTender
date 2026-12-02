@@ -114,6 +114,10 @@ def step_auto_payments(db: Session) -> None:
             if tender.status != "awarded" or chain_actions.state_of(db, tender, "release").state != "idle":
                 db.rollback()
                 continue
+            from app.services.integrity import payment_held
+            if payment_held(db,tender.id):
+                db.rollback()
+                continue
             next_milestone = next((m for m in tender.milestones if m.status != "released"), None)
             if next_milestone and next_milestone.status == "approved" and next_milestone.auditor_approved_at and chain_actions.enabled("release"):
                 chain_actions.request_release(db, tender, next_milestone.position)
