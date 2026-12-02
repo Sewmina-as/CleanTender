@@ -13,24 +13,27 @@
 // In database mode (WINNER_SOURCE=database) the Midnight step is skipped: bids are sealed in the
 // browser, but the budget is still locked in a REAL escrow, so the winner can be paid on Cardano.
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { API_URL, HEX64, ada, fetchTender, waitForConfirmation } from "./escrow-common.mjs";
 import { minimumBid } from "./settlement.mjs";
 import { lockTender } from "./lock.mjs";
+import { requireSafeOpeningJournal } from "./open-journal-guard.mjs";
 
 const DEFAULT_DEPLOY =
   'wsl -d Ubuntu -- bash -lc "cd ~/cleantender/midnight-hello && ' +
   'yarn -s vite-node scripts/deploy-tender.ts --params {tender} {budget} {bidding_end} {reveal_end} {minimum}"';
 
 const args = process.argv.slice(2);
-const id = args[0];
+const rawId = args[0];
 const ci = args.indexOf("--contract");
 let contract = ci !== -1 ? (args[ci + 1] ?? "").toLowerCase() : null;
-if (!/^\d+$/.test(id ?? "")) {
+if (!/^\d+$/.test(rawId ?? "") || !Number.isSafeInteger(Number(rawId)) || Number(rawId) < 1) {
   console.error("Usage: node open-tender.mjs <tender_id> [--contract <midnight_contract_address>]");
   process.exit(1);
 }
+// Use one journal per database ID, including for zero-padded CLI input.
+const id = String(Number(rawId));
 if (contract !== null && !HEX64.test(contract)) throw new Error("--contract must be 64 hex characters.");
 const adminKey = process.env.ADMIN_API_KEY;
 if (!adminKey) throw new Error("Set ADMIN_API_KEY in backend/.env so this script can publish the tender.");
@@ -57,17 +60,23 @@ console.log(`Tender ${id}: "${tender.title}", ${ada(tender.budget_lovelace)} ADA
 // Durable local journal. Keep this directory during upgrades. Do not share or delete it while a lock is unresolved.
 const dir = process.env.CT_PROFILE === "production" ? join(process.env.WALLET_DIR || (()=>{throw new Error("Separate WALLET_DIR required")})(), ".cleantender-open") : ".cleantender-open";
 mkdirSync(dir, { recursive: true });
+// Earlier versions used the raw CLI spelling for the journal filename.
+const legacyJournal = readdirSync(dir).find(name => {
+  const match = /^(0[0-9]+)\.json(?:\.tmp)?$/.exec(name);
+  return match && String(Number(match[1])) === id;
+});
+if (legacyJournal) throw new Error("Reconcile the zero-padded opening journal before retrying: " + legacyJournal);
 const path = join(dir, `${id}.json`);
 const terms = JSON.stringify([2, API_URL, useMidnight, tender.budget_lovelace, biddingEnd, revealEnd, tender.buyer_key_hash, tender.auditor_key_hash, tender.milestones.map(m => [m.position, m.amount_lovelace])]);
-let state = existsSync(path) ? JSON.parse(readFileSync(path, "utf8")) : { terms };
+if (existsSync(`${path}.tmp`)) throw new Error("Incomplete opening journal; reconcile before retrying.");
+const existed = existsSync(path);
+let state = existed ? JSON.parse(readFileSync(path, "utf8")) : { terms, deploySubmitting: false };
 function save(update) {
   state = { ...state, ...update };
   writeFileSync(`${path}.tmp`, JSON.stringify(state, null, 2), { mode: 0o600 });
   renameSync(`${path}.tmp`, path);
 }
-if (state.terms !== terms) throw new Error(`Tender terms changed after opening started. Check ${path} and chain before resetting it.`);
-if (state.lockSubmitting && !state.escrowTx) throw new Error(`Previous lock submission is uncertain. Check Cardano and ${path}; do not retry until reconciled.`);
-if (contract && state.contract && contract !== state.contract) throw new Error("Supplied contract differs from the opening journal.");
+requireSafeOpeningJournal(state, terms, contract, useMidnight, existed);
 contract = contract ?? state.contract ?? null;
 if (!state.escrowTx) await lockTender(tender, { preflight: true });
 save({ contract });
@@ -88,6 +97,8 @@ if (!useMidnight) {
     .replace("{reveal_end}", String(revealEnd))
     .replace("{minimum}", String(minimumBid(tender.milestones.map(m => BigInt(m.amount_lovelace)))));
   // Only digits are substituted above, so running through the shell cannot inject anything.
+  // Durable uncertainty marker BEFORE launching the deployment process.
+  save({ deploySubmitting: true });
   const run = spawnSync(command, {
     shell: true,
     encoding: "utf8",
@@ -100,7 +111,7 @@ if (!useMidnight) {
   if (run.status !== 0 || !HEX64.test(contract ?? "")) {
     throw new Error(`Midnight deploy failed (exit ${run.status ?? run.signal}). Nothing was locked on Cardano.`);
   }
-  save({ contract });
+  save({ contract, deploySubmitting: false });
   console.log(`      contract: ${contract}`);
 }
 
@@ -109,6 +120,9 @@ step(2, `Cardano: locking ${ada(tender.budget_lovelace)} ADA in the escrow…`);
 let escrowTx = state.escrowTx;
 try {
   if (!escrowTx) {
+    if (biddingEnd - Date.now() / 1000 < 10 * 60) {
+      throw new Error("Insufficient bidding time remains after deployment. No new escrow submitted; reconcile the existing contract.");
+    }
     const r = await lockTender(tender, { beforeSubmit: () => save({ lockSubmitting: true }) });
     escrowTx = r.txHash;
     save({ escrowTx, lockSubmitting: false });

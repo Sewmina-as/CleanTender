@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Install the new Midnight contract/runtime into a separate WSL directory. No sudo needed.
 set -euo pipefail
-FROM="${2:-$(cd "$(dirname "$0")" && pwd)/midnight-hello}"
+PATCH_SOURCE="$(cd "$(dirname "$0")" && pwd)/midnight-hello"
+FROM="${2:-$PATCH_SOURCE}"
 PROJECT="${1:-$HOME/cleantender/midnight-hello-v3}"
 for entry in src scripts contracts package.json yarn.lock tsconfig.json compose.yml; do
   if [ ! -e "$FROM/$entry" ]; then
@@ -19,6 +20,7 @@ if [ -d "$PROJECT" ] && [ "$(ls -A "$PROJECT")" ]; then
 fi
 mkdir -p "$PROJECT"
 cp -r "$FROM/src" "$FROM/scripts" "$FROM/contracts" "$FROM/package.json" "$FROM/yarn.lock" "$FROM/tsconfig.json" "$FROM/compose.yml" "$PROJECT/"
+cp "$PATCH_SOURCE/scripts/deploy-tender.ts" "$PATCH_SOURCE/scripts/session.ts" "$PROJECT/scripts/"
 cd "$PROJECT"
 yarn install --frozen-lockfile
 yarn compile

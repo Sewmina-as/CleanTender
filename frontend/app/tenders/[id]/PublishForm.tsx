@@ -57,10 +57,10 @@ export default function PublishForm({
   }, [autoOpen, refreshState]);
   const busy = open.state === "queued" || open.state === "running";
   useEffect(() => {
-    if (!busy) return;
+    if (!busy && open.state !== "failed") return;
     const t = setInterval(refreshState, 5000);
     return () => clearInterval(t);
-  }, [busy, refreshState]);
+  }, [busy, open.state, refreshState]);
 
   async function startAutoOpen() {
     if (open.state === "failed" && !window.confirm("Confirm the operator has checked the service logs and reconciled any previous escrow submission before requesting opening again.")) return;
@@ -161,6 +161,7 @@ export default function PublishForm({
                 <div className="callout" role="alert" style={{ background: "rgba(179,38,30,.08)", color: "#7f1d1d" }}>
                   <b>{open.preflight_blocked?"Opening blocked by preflight.":"Opening failed."}</b>
                   <pre style={{ whiteSpace: "pre-wrap", margin: "6px 0 0", fontSize: ".76rem" }}>{open.error}</pre>
+                  <p className="sm">If deadlines have expired, contact the operator to reconcile and reset this draft before editing. Existing deployments must keep their original terms.</p>
                 </div>
               )}
               <button className="btn" type="button" onClick={startAutoOpen} disabled={saving} style={{ marginTop: 16 }}>

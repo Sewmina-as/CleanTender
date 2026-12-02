@@ -6,7 +6,7 @@ export const brand = {
   tagline: 'Sealed procurement, verifiable awards and milestone-gated escrow.',
   description:
     'A dual-chain testnet procurement platform combining Midnight zero-knowledge bid commitments with Cardano milestone escrow.',
-  projectStatus: 'Hackathon prototype · Midnight & Cardano Preprod',
+  projectStatus: 'Testnet prototype · Midnight & Cardano Preprod',
   // TODO(owner): supply confirmed details. Empty values are deliberately not rendered.
   contactEmail: '',
   website: '',

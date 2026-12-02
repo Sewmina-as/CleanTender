@@ -345,6 +345,8 @@ The full archive carries legacy V1 material; do not substitute `blockchain/escro
 
 ### 8.4 Fresh Midnight runtime
 
+For an existing WSL installation, apply the two runtime script updates using the [opening recovery guide](docs/hackathon/OPENING-RECOVERY.md).
+
 Start Docker Desktop. In Ubuntu, for a new empty runtime only:
 
 ```bash
@@ -665,6 +667,7 @@ CleanTender/
 ├── midnight/
 │   ├── contracts/            Compact and TypeScript contract snapshots
 │   └── test/                 Midnight integration test snapshot
+├── midnight-hello/scripts/   Recovery patches for the separate WSL runtime
 ├── tests/                    Isolated runner and browser smoke check
 ├── docs/                     Architecture, releases, operator and reference guides
 ├── .github/workflows/        CI workflow
