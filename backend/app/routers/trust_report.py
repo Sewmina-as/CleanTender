@@ -54,17 +54,18 @@ def trust_report(tender_id: int, db: Annotated[Session, Depends(get_db)]):
         simulated = mode == 'placeholder' and m.status == 'released' and evidence('simulated_milestone_released', position=m.position)
         milestones.append({'position': m.position, 'amount_lovelace': m.amount_lovelace,
             'buyer_approval_recorded': m.approved_at is not None, 'auditor_approval_recorded': m.auditor_approved_at is not None,
-            'payment_state': 'recorded' if recorded else 'simulated' if simulated else 'unverified_record' if m.status == 'released' else 'pending',
-            'transaction': tx(m.release_tx) if recorded else None})
-    refund = next((e for e in events if e.event_type == 'escrow_refunded' and tx(e.tx_hash)), None) if t.status == 'cancelled' else None
+            'payment_state': 'not_applicable' if t.status == 'cancelled' else 'recorded' if recorded else 'simulated' if simulated else 'unverified_record' if m.status == 'released' else 'pending',
+            'transaction': tx(m.release_tx) if recorded and t.status != 'cancelled' else None})
     preflight = next((e for e in reversed(events) if e.event_type=='relay_preflight_verified' and award and award.payload.get('job_id') is not None and e.payload.get('job_id')==award.payload.get('job_id') and e.id<award.id),None)
-    return {'report_version': 2, 'relay_preflight_recorded':bool(preflight), 'relay_preflight_digest':preflight.payload.get('reader_digest') if preflight else None, 'tender_id': t.id, 'title': t.title, 'status': t.status,
+    from app.services.outcomes import snapshot
+    outcome = snapshot(db,t,now)
+    return {'report_version': 3, 'outcome':outcome, 'relay_preflight_recorded':bool(preflight), 'relay_preflight_digest':preflight.payload.get('reader_digest') if preflight else None, 'tender_id': t.id, 'title': t.title, 'status': t.status,
         'generated_at': now.isoformat(), 'mode': mode, 'budget_lovelace': t.budget_lovelace,
         'winning_bid': t.winning_bid if award_visible else None,
         'budget_difference_lovelace': t.budget_lovelace-t.winning_bid if award_visible else None,
         'indexed_commitments': count, 'indexed_reveals': reveals,
         'midnight_contract': tx(t.midnight_contract), 'escrow_transaction': tx(t.escrow_tx) if published and published.tx_hash == t.escrow_tx else None,
-        'award_transaction': award_tx, 'award_state': 'recorded' if award_tx else 'simulated' if simulated_award else 'unverified_record' if award_visible else 'pending',
+        'award_transaction': award_tx, 'award_state': 'not_awarded' if t.status == 'cancelled' else 'recorded' if award_tx else 'simulated' if simulated_award else 'unverified_record' if award_visible else 'pending',
         'winner_source': award.payload.get('verified_by') if award and award.payload.get('verified_by') in ('midnight','database') else None,
-        'milestones': milestones, 'refund_transaction': tx(refund.tx_hash) if refund else None,
+        'milestones': milestones, 'refund_transaction': outcome['refund_transaction'],
         'note': 'Indexed application evidence, not an independent blockchain audit. Testnet only. Indexed reveal timestamps may lag the chain. Private identities, bid secrets and delivery evidence are excluded.'}

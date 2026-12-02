@@ -1,3 +1,9 @@
+# Current release validation — v1.0.3 outcome polish
+
+165 backend + 40 frontend + 4 settlement + 5 opening-journal tests = **214 passing offline tests**. See [Outcome and UX audit](OUTCOME-AND-UX-AUDIT.md) for scope, limitations and live acceptance. Full production build and live Windows/WSL, browser and blockchain acceptance remain pending.
+
+---
+
 # Current release validation — v1.0.2
 
 126 backend tests, 31 frontend regression tests, 4 settlement tests passed (161 total). Full production build, TypeScript type checking, authenticated browser testing and live integration remain pending. See [v1.0.2 release notes](V1.0.2-RELEASE.md).

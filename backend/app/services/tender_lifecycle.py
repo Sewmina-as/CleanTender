@@ -12,6 +12,7 @@ import secrets
 from app.core.config import settings
 from app.core.errors import AppError, ConflictError, NotFoundError
 from app.models.milestone import Milestone
+from app.models.chain_event import ChainEvent
 from app.models.tender import Tender
 from app.schemas.common import to_utc
 from app.schemas.tender import MilestoneIn, TenderCreate, TenderPatch
@@ -199,7 +200,7 @@ def publish(
     return tender
 
 
-def cancel(db: Session, tender_id: int, *, escrow_locked: bool = False) -> Tender:
+def cancel(db: Session, tender_id: int, *, escrow_locked: bool = False, operator: bool = False) -> Tender:
     """Cancel a tender that has nothing locked on Cardano (drafts and demo tenders).
 
     A tender with a real escrow must go through the refund instead, or the ADA would stay locked.
@@ -216,7 +217,10 @@ def cancel(db: Session, tender_id: int, *, escrow_locked: bool = False) -> Tende
         )
     if tender.status == "reveal":
         raise ConflictError("illegal_transition", "A tender in its reveal phase can only be cancelled with a refund.")
+    from app.services.outcomes import record_cancelled
+    reason = "draft_cancelled" if tender.status == "draft" else "operator_cancelled" if operator else "buyer_cancelled"
     transition(tender, "cancelled")
+    record_cancelled(db, tender.id, reason)
     db.commit()
     db.refresh(tender)
     return tender
@@ -318,7 +322,11 @@ def mark_refunded(db: Session, tender_id: int, refund_tx: str) -> Tender:
     tender = get_tender(db, tender_id, lock=True)
     if tender.status == "cancelled":
         return tender
+    from app.services.outcomes import record_cancelled, REASONS
+    started = db.scalar(select(ChainEvent).where(ChainEvent.tender_id == tender.id, ChainEvent.event_type == "refund_started").order_by(ChainEvent.id.desc()).limit(1))
+    reason = started.payload.get("reason") if started else None
     transition(tender, "cancelled")
+    record_cancelled(db, tender.id, reason if reason in REASONS else "unknown")
     record_event(
         db,
         chain="cardano",

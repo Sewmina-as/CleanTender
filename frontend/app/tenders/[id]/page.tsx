@@ -5,6 +5,8 @@ import ParticipationStatus from "../../components/ParticipationStatus";
 import Clarifications from "../../components/Clarifications";
 import BookmarkButton from "../../components/BookmarkButton";
 import PhaseBanner from "./PhaseBanner";
+import TenderOutcomePanel from "../../components/TenderOutcomePanel";
+import {reasonLabels,type TenderOutcome} from "@/lib/tenderOutcome";
 import {phaseOf,visibleBidAmount} from "@/lib/tenderPresentation";
 import Link from "next/link";
 import RoleHelp from "../../components/RoleHelp";
@@ -47,7 +49,7 @@ const short = (h: string) => `${h.slice(0, 10)}…${h.slice(-6)}`;
 const kb = (n: number) => `${Math.max(1, Math.round(n / 1024))} KB`;
 
 type RecordedEvent = { id: number; event_type: string; chain: string; tx_hash: string | null; observed_at: string; payload?: Record<string,unknown> };
-type Detail = {viewer:string;bidSummary:{indexed:number;revealed:number};tender:Tender;milestones:Milestone[];bids:Bid[];docs:TenderDocument[];chain:ChainConfig;events:RecordedEvent[]};
+type Detail = {outcome:TenderOutcome|null;viewer:string;bidSummary:{indexed:number;revealed:number};tender:Tender;milestones:Milestone[];bids:Bid[];docs:TenderDocument[];chain:ChainConfig;events:RecordedEvent[]};
 export default function TenderPage(){
   const params=useParams<{id:string}>();
   const tenderId=Number(params.id);
@@ -75,8 +77,8 @@ export default function TenderPage(){
       try{
         if(!Number.isSafeInteger(tenderId)||tenderId<=0)throw new Error("Invalid tender ID");
         const tender=await getTender(tenderId);
-        const [milestones,bids,docs,chain,events,bidSummary]=await Promise.all([listMilestones(tenderId),listBids(tenderId),listDocuments(tenderId),getChainConfig(),request<RecordedEvent[]>(`/tenders/${tenderId}/events`),request<{indexed:number;revealed:number}>(`/tenders/${tenderId}/bid-summary`)]);
-        if(alive){setData({viewer,tender,milestones,bids,docs,chain,events,bidSummary});setError("");}
+        const [milestones,bids,docs,chain,events,bidSummary,outcome]=await Promise.all([listMilestones(tenderId),listBids(tenderId),listDocuments(tenderId),getChainConfig(),request<RecordedEvent[]>(`/tenders/${tenderId}/events`),request<{indexed:number;revealed:number}>(`/tenders/${tenderId}/bid-summary`),request<TenderOutcome>(`/tenders/${tenderId}/outcome`).catch(()=>null)]);
+        if(alive){setData({viewer,tender,milestones,bids,docs,chain,events,bidSummary,outcome});setError("");}
       }catch(e){if(alive){setData(null);setError(e instanceof Error?e.message:"Unable to load tender");}}
       finally{running=false;}
     }
@@ -87,7 +89,7 @@ export default function TenderPage(){
   useEffect(()=>{let live=true;setBidRows(null);setBidError("");if(!bidPage||view!=="bid-list")return;const load=()=>listBids(tenderId,bidPage*50,50).then(rows=>{if(live){setBidRows(rows);setBidError("")}}).catch(e=>{if(live)setBidError(e.message)});void load();const timer=setInterval(load,10000);return()=>{live=false;clearInterval(timer)}},[tenderId,viewer,bidPage,view]);
   if(!data || data.viewer!==viewer || data.tender.id!==tenderId || isLoading)return <><SiteHeader/><main className="container page"><PageHeader title="Tender details" intro={error||"Loading tender…"}/>{error&&<button className="btn" onClick={()=>window.dispatchEvent(new Event("cleantender:refresh-tender"))}>Retry</button>}</main></>;
   if(data.tender.status==="draft"&&!(user?.role==="admin"||user?.id===data.tender.creator_id))return <><SiteHeader/><main className="container page"><p className="err">This draft is private.</p></main></>;
-  const {tender,milestones,bids,docs,chain,events,bidSummary}=data;
+  const {tender,milestones,bids,docs,chain,events,bidSummary,outcome}=data;
   const listedBids=bidPage?bidRows??[]:bids;
   const publication=events.find(e=>e.event_type==="tender_published"&&e.tx_hash===tender.escrow_tx);
   const hasRealReferences=publication?.payload?.placeholder_escrow===false&&publication?.payload?.placeholder_contract===false;
@@ -116,8 +118,8 @@ export default function TenderPage(){
   const published=tender.status!=="draft"&&!(tender.status==="cancelled"&&!tender.escrow_tx&&!tender.midnight_contract);
   const hasActions=ownBuyer||isVendor;
   const activeView=(view==="tender-actions"&&!hasActions)||(view==="clarifications"&&tender.status==="draft")?"overview":view;
-  const nextAction=tender.status==="draft"&&ownBuyer?"Review and publish":isVendor&&canBid?"Submit a sealed bid":isVendor&&canReveal?"Reveal your bid":tender.status==="awarded"&&(ownBuyer||assignedAuditor)?"Review milestones":"View bids";
-  const nextView=tender.status==="awarded"&&(ownBuyer||assignedAuditor)?"milestones":(ownBuyer&&tender.status==="draft")||(isVendor&&(canBid||canReveal))?"tender-actions":"bid-list";
+  const nextAction=tender.status==="cancelled"?"Review activity":tender.status==="draft"&&ownBuyer?"Review and publish":isVendor&&canBid?"Submit a sealed bid":isVendor&&canReveal?"Reveal your bid":tender.status==="awarded"&&(ownBuyer||assignedAuditor)?"Review milestones":"View bids";
+  const nextView=tender.status==="cancelled"?"chain-history":tender.status==="awarded"&&(ownBuyer||assignedAuditor)?"milestones":(ownBuyer&&tender.status==="draft")||(isVendor&&(canBid||canReveal))?"tender-actions":"bid-list";
   const tabs=[{id:"overview",label:"Overview",icon:"overview"},{id:"tender-actions",label:ownBuyer?"Manage tender":"Bid actions",icon:"actions"},{id:"bid-list",label:`Bids (${bidSummary.indexed})`,icon:"lock"},{id:"milestones",label:"Milestones",icon:"approvals"},{id:"clarifications",label:"Clarifications",icon:"clarifications"},{id:"documents",label:`Documents (${docs.length})`,icon:"tenders"},{id:"chain-history",label:"Activity",icon:"activity"}];
   return (
     <>
@@ -131,6 +133,8 @@ export default function TenderPage(){
         actions={<span className={`dash-status status-${phase}`}>{phase==="waiting"?"Awaiting outcome":phase==="awarded"?"Contract in progress":phase}</span>}
       />
 
+      <TenderOutcomePanel outcome={outcome} status={tender.status} tenderId={tenderId}/>
+      {phase==="waiting"&&!outcome&&<p className="callout info" role="status">Detailed outcome status is temporarily unavailable. The final decision is not confirmed.</p>}
       {user&&published&&<ParticipationStatus key={`${viewer}:${tenderId}`} id={tenderId} role={user.role}/>}
       {user&&(tender.status==="awarded"||tender.status==="completed")&&(ownBuyer||assignedAuditor||isVendor||user.role==="admin")&&<ContractAward key={`${user.id}:${tender.id}`} tenderId={tender.id} role={user.role} userId={user.id}/>}
       {tender.integrity_policy&&Boolean(tender.qualification_requirements?.trim())&&user&&(user.role==="vendor"||user.role==="admin"||(user.role==="auditor"&&user.id===tender.assigned_auditor_id))&&tender.status!=="draft"&&<QualificationPanel key={`${user.id}:${tenderId}`} tenderId={tenderId} role={user.role} open={tender.status==="open"&&now<Date.parse(tender.bidding_end)-(onMidnight?(chain.midnight_cutoff_minutes??0)*60000:0)}/>}
@@ -143,7 +147,7 @@ export default function TenderPage(){
       <section hidden={activeView!=="overview"} className="detail-view">
         <PhaseBanner phase={phase} tender={tender} now={now} bidCount={bidSummary.indexed} revealedCount={revealedCount} cutoff={cutoff} online={webMidnight} action={nextAction} onAction={()=>selectView(nextView)}/>
       {tender.status === "cancelled" ? (
-        <p className="err" role="status">Cancelled</p>
+        <p className="muted">Procurement closed. The planned delivery milestones are not active contract obligations.</p>
       ) : (
         <ol className="stepper" data-phase={phase} aria-label="Tender progress">
           {STEPS.map((s, i) => (
@@ -163,13 +167,14 @@ export default function TenderPage(){
         <div><span className="eyebrow">Reveal ends</span><b>{when(tender.reveal_end)}</b></div>
         {biddingClosed && tender.winning_bid != null && <div><span className="eyebrow">Winning bid</span><b>{ada(tender.winning_bid)} ADA</b></div>}
       </div>
+        
         <div className="detail-overview-grid"><article className="dash-panel"><h2>About this tender</h2><p className="tender-description">{tender.description||"No description has been provided."}</p></article><article className="dash-panel"><h2>Supplier qualifications</h2><p className="tender-description">{tender.qualification_requirements||"No additional qualifications have been published."}</p></article><article className="dash-panel"><h2>At a glance</h2><div className="detail-counts"><div><b>{bidSummary.indexed}</b><span>Indexed bids</span></div><div><b>{milestones.length}</b><span>Milestones</span></div><div><b>{docs.length}</b><span>Documents</span></div></div><p className="muted">{tender.assigned_auditor_id!=null?`Independent auditor assigned · account #${tender.assigned_auditor_id}`:"An auditor will be assigned during eligible tender opening."}</p><Link className="dash-link" href="/guide">Understand the process <UiIcon name="arrow" size={16}/></Link></article></div>
       </section>
       <section hidden={activeView!=="tender-actions"} className="detail-view tender-actions-area"><div className="detail-section-head"><h2>What you can do</h2><p>Available actions depend on your account and the tender stage.</p></div>
       {!user&&<div className="callout info">Sign in to take part. <Link className="dash-link" href="/login">Sign in →</Link></div>}
       {user&&!ownBuyer&&!isVendor&&<div className="callout info">This account cannot publish or submit bids. {user.role==="auditor"?"Use Milestones to review eligible payments.":"Use the workspace to manage your authorized tasks."}</div>}
       {ownBuyer&&tender.status!=="draft"&&<p className="muted">Follow procurement progress in Overview, Bids and Milestones.</p>}
-      {isVendor&&!canBid&&!canReveal&&<p className="muted">No bidding or reveal actions are available at this stage.</p>}
+      {isVendor&&!canBid&&!canReveal&&<p className="muted">No bidding or reveal actions are available at this stage. {tender.status==="cancelled"?"This procurement has been closed.":awaitingWinner?"Wait for the recorded result; no additional reveals can be accepted.":"Review the current deadlines and your participation status."}</p>}
       {ownBuyer && tender.status === "draft" && <DraftEditor tender={tender} milestones={milestones} />}
       {ownBuyer && tender.status === "draft" && (
         <PublishForm tenderId={tenderId} creatorId={tender.creator_id} requireChainIds={!chain.placeholders_allowed} autoOpen={Boolean(chain.auto_open)} />
@@ -221,8 +226,8 @@ export default function TenderPage(){
         <h2>Transaction timeline</h2>
         <p className="muted sm">Recorded activity is refreshed automatically. Cardano transaction links allow independent testnet verification.</p>
         {events.length === 0 ? <p className="muted">No recorded events yet.</p> : <ol className="ct-timeline">{events.map(event => <li key={event.id}>
-          <div><b>{event.event_type.replaceAll("_", " ")}</b><small>{event.chain} · {when(event.observed_at)}</small></div>
-          {event.tx_hash && event.chain === "cardano" && hasRealReferences && <a className="dash-link" href={`https://preprod.cardanoscan.io/transaction/${event.tx_hash}`} target="_blank" rel="noreferrer">{short(event.tx_hash)} ↗</a>}
+          <div><b>{event.event_type.replaceAll("_", " ")}{typeof event.payload?.reason==="string"&&reasonLabels[event.payload.reason]?` · ${reasonLabels[event.payload.reason]}`:""}</b><small>{event.chain} · {when(event.observed_at)}</small></div>
+          {event.tx_hash && /^[0-9a-f]{64}$/i.test(event.tx_hash) && event.chain === "cardano" && hasRealReferences && <a className="dash-link" href={`https://preprod.cardanoscan.io/transaction/${event.tx_hash}`} target="_blank" rel="noreferrer">{short(event.tx_hash)} ↗</a>}
         </li>)}</ol>}
       </section>
       </section>
@@ -243,7 +248,7 @@ export default function TenderPage(){
         <h2>Bids</h2>
         <p className="muted sm">Prices remain sealed until a valid reveal after bidding closes. The list reflects indexed submissions and may lag the blockchain.</p>
         {bidError?<p role="alert" className="err">{bidError}</p>:bidPage&&!bidRows?<p role="status">Loading bid records…</p>:listedBids.length === 0 ? (
-          <p className="muted">No bids yet.</p>
+          <p className="muted">{tender.status==="cancelled"?"No indexed bid records on this closed tender.":"No indexed bid records on this page yet."}</p>
         ) : (
           <ul className="list">
             {publicBids.map((b) => (

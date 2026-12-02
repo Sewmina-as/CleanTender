@@ -26,16 +26,16 @@ export default function CancelPanel({
   const router = useRouter();
   const { user } = useAuth();
   const onSettled = useCallback(() => refreshTender(), [router]);
-  const { actions, start, busy } = useTenderActions(tenderId, onSettled);
+  const { actions, start, busy, statusError } = useTenderActions(tenderId, onSettled);
   const [confirming, setConfirming] = useState(false);
   const [error, setError] = useState("");
   const [working, setWorking] = useState(false);
 
-  if (!actions) return null;
+  if (!actions) return <p className="callout info" role="status">{statusError||"Checking cancellation and refund availability…"}</p>;
   const owner = canManageTender(user, creatorId);
   const noWinner = actions.no_winner;
   if (status === "open" && !owner) return null;
-  if (status === "reveal" && !noWinner) return null;
+  if (status === "reveal" && !noWinner) return <p className="callout info">Cancellation is unavailable while reveal is active or a revealed bid is recorded. Wait for the verified competition outcome.</p>;
   if (status !== "open" && status !== "reveal") return null;
 
   const needsRefund = actions.escrow_locked;
@@ -64,16 +64,15 @@ export default function CancelPanel({
       <div className="panel-head">
         <div>
           <span className="pill">{noWinner ? "No valid bids" : "Buyer controls"}</span>
-          <h2>{noWinner ? "Nobody revealed a bid" : "Cancel this tender"}</h2>
+          <h2>{noWinner ? "No indexed reveals after the deadline" : "Cancel this tender"}</h2>
         </div>
       </div>
 
       <p className="muted sm" style={{ maxWidth: 660, marginTop: 10 }}>
         {noWinner
-          ? "The reveal period ended without any revealed bid, so there is no winner. " +
-            (owner ? "Cancel the tender to get the budget back." : "The buyer can cancel it and recover the budget.")
+          ? "The local index contains no reveals. Final ledger verification is required before any eligible refund can proceed."
           : "Stops bidding for everyone. " +
-            (needsRefund ? "The budget locked on Cardano is returned to the buyer's wallet." : "Nothing is locked on Cardano for this tender.")}
+            (needsRefund ? "An eligible refund must complete before the budget is returned to the buyer’s wallet." : "Nothing is locked on Cardano for this tender.")}
       </p>
 
       {owner && (
@@ -92,11 +91,10 @@ export default function CancelPanel({
               )}
               {refund.state === "failed" ? (
                 <p className="callout info">Ask the platform operator to reconcile the recorded transaction before retrying. No new refund will be submitted from this screen.</p>
+              ) : actions.finality_pending || actions.refund_request_blocked ? (
+                <p className="callout info">Refund unavailable while finality checks, pending submissions or winner processing are unresolved.</p>
               ) : needsRefund && !actions.refund_enabled ? (
-                <div className="callout info">
-                  Refunds from the website are not set up. Run <code>node --experimental-wasm-modules refund.mjs &lt;escrow_tx&gt;</code> in
-                  blockchain/scripts, or ask an admin to set REFUND_COMMAND.
-                </div>
+                <div className="callout info">Website refunds are not configured. Contact the operator to reconcile the escrow and configure the refund service; do not submit a manual transaction blindly.</div>
               ) : confirming ? (
                 <div style={{ display: "flex", gap: 12, alignItems: "center", marginTop: 16, flexWrap: "wrap" }}>
                   <b className="sm">Cancel tender{needsRefund ? " and refund the budget" : ""}? This cannot be undone.</b>

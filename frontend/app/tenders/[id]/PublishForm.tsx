@@ -37,17 +37,19 @@ export default function PublishForm({
   const isAdmin = user?.role === "admin";
   const [error, setError] = useState("");
   const [saving, setSaving] = useState(false);
+  const [statusKnown,setStatusKnown]=useState(false);
+  const [statusError,setStatusError]=useState("");
   const [open, setOpen] = useState<OpenState>({ state: "idle", error: null });
 
   const refreshState = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}/tenders/${tenderId}/auto-open`, { cache: "no-store", headers:authHeaders() });
-      if (!res.ok) return;
+      const res = await fetch(`${API_URL}/tenders/${tenderId}/auto-open`, { cache: "no-store", headers:authHeaders(), signal:AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error("Opening status unavailable");
       const s = (await res.json()) as OpenState;
-      setOpen(s);
+      setOpen(s);setStatusKnown(true);setStatusError("");
       if (s.state === "done") refreshTender();
     } catch {
-      /* API briefly unreachable: try again on the next tick */
+      setStatusKnown(false);setStatusError("Opening status is unavailable. Check the API connection; do not resubmit until the status is known.");
     }
   }, [tenderId, router]);
 
@@ -57,18 +59,20 @@ export default function PublishForm({
   }, [autoOpen, refreshState]);
   const busy = open.state === "queued" || open.state === "running";
   useEffect(() => {
-    if (!busy && open.state !== "failed") return;
+    if (!autoOpen) return;
     const t = setInterval(refreshState, 5000);
     return () => clearInterval(t);
-  }, [busy, open.state, refreshState]);
+  }, [autoOpen, refreshState]);
 
   async function startAutoOpen() {
+    if (!statusKnown||busy||open.state==="done")return;
     if (open.state === "failed" && !window.confirm("Confirm the operator has checked the service logs and reconciled any previous escrow submission before requesting opening again.")) return;
     setError("");
     setSaving(true);
     try {
       setOpen(await postJson<OpenState>(`${API_URL}/tenders/${tenderId}/auto-open`, {}));
     } catch (err) {
+      setStatusKnown(false);
       setError(err instanceof Error ? err.message : "Could not start.");
     } finally { setSaving(false); }
   }
@@ -145,6 +149,7 @@ export default function PublishForm({
             the Cardano escrow with its milestones, and opens bidding. It takes a few minutes; you can leave this page.
           </p>
 
+          {!statusKnown&&<p className="callout info" role="status">{statusError||"Checking opening status…"}</p>}
           {busy ? (
             <div className="operation-banner" role="status"><div className="operation-spinner" aria-hidden="true"/><div>
               <b>{open.state === "queued" ? "Starting…" : "Working on it…"}</b>
@@ -164,8 +169,8 @@ export default function PublishForm({
                   <p className="sm">If deadlines have expired, contact the operator to reconcile and reset this draft before editing. Existing deployments must keep their original terms.</p>
                 </div>
               )}
-              <button className="btn" type="button" onClick={startAutoOpen} disabled={saving} style={{ marginTop: 16 }}>
-                {saving?"Requesting…":open.state === "failed" ? "Request opening after operator checks" : "Open bidding automatically"}
+              <button className="btn" type="button" onClick={startAutoOpen} disabled={saving||!statusKnown||open.state==="done"} style={{ marginTop: 16 }}>
+                {saving?"Requesting…":!statusKnown?"Waiting for status":open.state==="done"?"Opening recorded":open.state === "failed" ? "Request opening after operator checks" : "Open bidding automatically"}
               </button>
               {isAdmin && <div style={{ marginTop: 14 }}>
                 <button type="button" className="btn-plain" onClick={() => setShowIds((v) => !v)}>
@@ -175,7 +180,7 @@ export default function PublishForm({
             </>
           )}
           {error && <p role="alert" className="err" style={{ marginTop: 12 }}>{error}</p>}
-          {isAdmin && !busy && showIds && manualForm}
+          {isAdmin && statusKnown && !busy && showIds && manualForm}
         </>
       ) : (
         <>

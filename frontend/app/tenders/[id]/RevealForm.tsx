@@ -33,6 +33,7 @@ export default function RevealForm({
   const [payoutKey, setPayoutKey] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [statusError,setStatusError]=useState("");
   const [done, setDone] = useState("");
 
   useEffect(() => {
@@ -51,14 +52,15 @@ export default function RevealForm({
   const checkChain = useCallback(async () => {
     if (!receipt) return;
     try {
-      const res = await fetch(`${API_URL}/tenders/${tenderId}/bids/${receipt.bidderKey}/status`, { cache: "no-store" });
-      if (res.ok) {
+      const res = await fetch(`${API_URL}/tenders/${tenderId}/bids/${receipt.bidderKey}/status`, { cache: "no-store", signal:AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error("Reveal status unavailable");
+      {
         const st = (await res.json()) as MidnightStatus;
-        setChainStatus(st);
+        setChainStatus(st);setStatusError("");
         if (st.revealed) refreshTender();
       }
     } catch {
-      /* next tick */
+      setStatusError("Reveal status could not be refreshed. Keep the original receipt and check the recorded outcome before retrying.");
     }
   }, [receipt, tenderId, router]);
   const revealBusy = chainStatus?.reveal.state === "pending" || chainStatus?.reveal.state === "running";
@@ -66,10 +68,10 @@ export default function RevealForm({
     if (receipt) checkChain();
   }, [midnight, receipt, checkChain]);
   useEffect(() => {
-    if (!revealBusy) return;
+    if (!receipt||chainStatus?.revealed) return;
     const t = setInterval(checkChain, 5000);
     return () => clearInterval(t);
-  }, [revealBusy, checkChain]);
+  }, [receipt, checkChain, chainStatus?.revealed]);
 
   async function handleReveal(e: React.FormEvent) {
     e.preventDefault();
@@ -125,11 +127,12 @@ export default function RevealForm({
         {midnight ? " is paid to the wallet sealed into it." : " is paid to the payment key hash you enter here."}
       </p>
 
+      {statusError&&<p className="callout info" role="status">{statusError}</p>}
       {chainStatus?.revealed || done ? (
         <div className="callout ok" role="status"><b>✔ Your bid is revealed and recorded.</b></div>
       ) : midnight && revealBusy ? (
         <div className="callout info" role="status">
-          <b>⏳ Revealing on Midnight…</b> Midnight checks your price against your sealed bid. About 1–2 minutes;
+          <b>⏳ Revealing on Midnight…</b> Midnight checks your price against your sealed bid. Processing time varies;
           this page updates by itself.
         </div>
       ) : onlineClosed ? (
@@ -201,7 +204,7 @@ export default function RevealForm({
         {error && <p role="alert" className="err">{error}</p>}
         {done && <p role="status" style={{ color: "#166534", fontWeight: 600 }}>{done}</p>}
 
-        <button className="btn" type="submit" disabled={submitting} style={{ justifySelf: "start" }}>
+        <button className="btn" type="submit" disabled={submitting||Boolean(statusError)||revealBusy||onlineClosed||(midnight&&mode==="receipt"&&!!receipt&&!chainStatus)} style={{ justifySelf: "start" }}>
           {submitting ? "Revealing…" : "Reveal Bid"}
         </button>
       </form>

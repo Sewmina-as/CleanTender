@@ -4,7 +4,7 @@
 
 ### Confidential competition. Transparent decisions. Accountable execution.
 
-**By Horosyx · Team Horous**
+**By Horosyx · Team Horous**  
 Project credit: Achintha Sewmina Gamage
 
 ![Release](https://img.shields.io/badge/release-v1.0.3-4745E8) ![Stage](https://img.shields.io/badge/stage-hackathon%20MVP-087857) ![Networks](https://img.shields.io/badge/networks-testnet%20only-153D56) ![Frontend](https://img.shields.io/badge/frontend-Next.js%2015-202124) ![Backend](https://img.shields.io/badge/backend-FastAPI-009688)
@@ -21,6 +21,10 @@ Project credit: Achintha Sewmina Gamage
 ## v1.0.3 — Integrity release
 
 The current release adds single-account bid enforcement, private qualification review and conflict declarations, formal application-level payment holds, stronger relay checks and DOCX container safeguards. Existing smart contracts and wallets remain unchanged. See the [v1.0.3 release and migration guide](docs/hackathon/V1.0.3-RELEASE.md) for exact scope, new endpoints/columns, limitations and acceptance instructions. The detailed references below describe the v1.0.2 baseline plus this additive release guide.
+
+## Reliability patches — outcome transparency
+
+The cumulative [Outcome and UX audit patch](docs/hackathon/OUTCOME-AND-UX-AUDIT.md) explains cancellation and refund evidence, waiting states, status-read recovery, role-specific outcomes and Trust Report v3. It includes the earlier [opening recovery safeguards](docs/hackathon/OPENING-RECOVERY.md). No new migration beyond v1.0.3. Review the local acceptance matrix before recording the demo.
 
 ## Contents
 
@@ -196,7 +200,7 @@ This depicts the normal successful path; the opening script journals intermediat
 
 ### 6.1 Midnight — commit and reveal
 
-The contract snapshot (`midnight/contracts/tender.compact`) has fixed tender ID, maximum budget, minimum feasible bid, bidding deadline and reveal deadline. It stores public commitments, revealed bids and current winner information. A vendor generates a random 32-byte secret in the browser, derives a bidder key and seals the tender ID, amount and payout key together. The current Midnight-mode byte representation is documented in `backend/app/services/bid_commitments.py` and implemented in the browser/runtime.
+The deployed contract (`midnight-hello/contracts/tender.compact`) has fixed tender ID, maximum budget, minimum feasible bid, bidding deadline and reveal deadline. It stores public commitments, revealed bids and current winner information. A vendor generates a random 32-byte secret in the browser, derives a bidder key and seals the tender ID, amount and payout key together. The current Midnight-mode byte representation is documented in `backend/app/services/bid_commitments.py` and implemented in the browser/runtime.
 
 ```text
 bidderKey  = SHA-256(secret)
@@ -345,16 +349,14 @@ The full archive carries legacy V1 material; do not substitute `blockchain/escro
 
 ### 8.4 Fresh Midnight runtime
 
-For an existing WSL installation, apply the two runtime script updates using the [opening recovery guide](docs/hackathon/OPENING-RECOVERY.md).
-
 Start Docker Desktop. In Ubuntu, for a new empty runtime only:
 
 ```bash
 cd /mnt/d/Workspace/CleanTender
-bash install-ubuntu.sh "$HOME/cleantender/midnight-hello" /path/to/complete-midnight-runtime
+bash install-ubuntu.sh "$HOME/cleantender/midnight-hello"
 ```
 
-This checkout includes the contract and test snapshots in `midnight/`. The installer also needs a complete, compatible runtime with the CLI scripts, package lockfile and Compose configuration. Pass that source as the second argument. The destination defaults to `midnight-hello-v3`, whereas the current example commands use `midnight-hello`. It refuses to overwrite an existing nonempty runtime. It copies source, installs dependencies, compiles Compact, runs unit tests, starts Compose and checks DUST. Update all four command paths in `.env` if you choose a different runtime. For an existing compatible runtime, use the startup commands in section 10 instead.
+Explicit path matters: the installer defaults to `midnight-hello-v3`, whereas the current example commands use `midnight-hello`. It refuses to overwrite an existing nonempty runtime. It copies source, installs dependencies, compiles Compact, runs unit tests, starts Compose and checks DUST. Update all four command paths in `.env` if you choose a different runtime. For an existing compatible runtime, use the startup commands in section 10 instead.
 
 ### 8.5 Testnet wallet setup (fresh instance only)
 
@@ -664,10 +666,11 @@ CleanTender/
 │   ├── escrow/               Legacy Aiken validator and blueprint
 │   ├── escrow-v2/            Current milestone escrow validator
 │   └── scripts/              Wallet, lock, open, relay, release, refund and settlement
-├── midnight/
-│   ├── contracts/            Compact and TypeScript contract snapshots
-│   └── test/                 Midnight integration test snapshot
-├── midnight-hello/scripts/   Recovery patches for the separate WSL runtime
+├── midnight-hello/
+│   ├── contracts/            Compact contract and TypeScript integration
+│   ├── scripts/              Deploy, bid, reveal, read winner and wallet health
+│   ├── src/                  Network configuration, providers, wallet and tests
+│   └── compose.yml           Local chain services
 ├── tests/                    Isolated runner and browser smoke check
 ├── docs/                     Architecture, releases, operator and reference guides
 ├── .github/workflows/        CI workflow

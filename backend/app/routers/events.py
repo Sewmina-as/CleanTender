@@ -46,5 +46,13 @@ def list_events(
                             if key in {"budget_lovelace", "winning_bid", "effective_plan", "original_plan",
                                        "budget_surplus", "position", "amount_lovelace", "placeholder_escrow",
                                        "placeholder_contract", "verified_by", "simulated"}}
+        if event.event_type in {"tender_cancelled", "no_winner_verified", "refund_requested", "refund_started"}:
+            from app.services.outcomes import REASONS
+            reason = event.payload.get("reason")
+            if isinstance(reason,str) and reason in REASONS:
+                item.payload["reason"] = reason
+            source = event.payload.get("source")
+            if source in ("midnight","database","simulation"):
+                item.payload["source"] = source
         result.append(item)
     return result

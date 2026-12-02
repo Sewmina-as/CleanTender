@@ -309,6 +309,9 @@ def _read_winner(db: Session, tender_id: int, contract: str) -> midnight.WinnerI
         if not info.has_winner:
             # Update from the actual ledger, not a stale DB index.
             midnight_sync.apply_bids(db, tender_id, info.bids)
+            from app.services.outcomes import record_no_winner, reason_from_counts
+            reason = reason_from_counts(len(info.bids),sum(b.revealed_amount is not None for b in info.bids)) if "bids" in info.model_fields_set else "no_winner"
+            record_no_winner(db,tender_id,source="midnight",reason=reason)
             db.commit()
             raise NoWinner("no bids were revealed, so there is no winner")
         return info
@@ -440,7 +443,10 @@ def process_next_job(db: Session, now: datetime | None = None) -> Outcome | None
                 if chain_actions.escrow_is_real(db, tender):
                     chain_actions.request_refund(db, tender)
                 else:
+                    from app.services.outcomes import record_cancelled, latest_no_winner
+                    decision = latest_no_winner(db,tender.id)
                     transition(tender, "cancelled")
+                    record_cancelled(db,tender.id,decision.payload.get("reason","no_winner") if decision else "no_winner")
                     db.commit()
             except Exception:
                 db.rollback()

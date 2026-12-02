@@ -11,6 +11,7 @@ from app.core.errors import AppError
 from app.core.security import Principal, ensure_can_manage, ensure_can_view, get_principal, require_buyer
 from app.db.session import get_db
 from app.models.tender import Tender
+from app.models.relay_job import RelayJob
 from app.schemas.tender import (
     PublishRequest,
     TenderCreate,
@@ -49,12 +50,13 @@ def list_tenders(
     creator_id: int | None = Query(default=None, ge=1, description="Only tenders made by this buyer"),
     assigned_auditor_id: int | None = Query(default=None, ge=1),
     include_drafts: bool = False,
+    include_outcomes: bool = False,
     limit: int = Query(default=50, ge=1, le=200),
     offset: int = Query(default=0, ge=0),
     q: str | None = Query(default=None, max_length=160),
     phase: str | None = Query(default=None, pattern="^(draft|open|reveal|waiting|awarded|completed|cancelled)$"),
     sort: str = Query(default="recent", pattern="^(recent|deadline|budget)$"),
-) -> list[Tender]:
+) -> list[TenderOut]:
     stmt = select(Tender)
     if creator_id is not None:
         stmt = stmt.where(Tender.creator_id == creator_id)
@@ -98,7 +100,9 @@ def list_tenders(
     else:
         stmt = stmt.order_by(Tender.created_at.desc(), Tender.id.desc())
     stmt = stmt.limit(limit).offset(offset)
-    return list(db.scalars(stmt).all())
+    rows = list(db.scalars(stmt).all())
+    from app.services.outcomes import snapshot
+    return [TenderOut.model_validate(t).model_copy(update={"outcome":snapshot(db,t)}) if include_outcomes and t.status == "cancelled" else TenderOut.model_validate(t) for t in rows]
 
 
 @router.get("/{tender_id}", response_model=TenderDetail)
@@ -127,7 +131,7 @@ def cancel_tender(tender_id: int, db: DbSession, who: Buyer) -> Tender:
     _owned(db, tender_id, who)
     tender = lifecycle.get_tender(db, tender_id, lock=True)
     locked = tender.status in ("open", "reveal") and chain_actions.escrow_is_real(db, tender)
-    return lifecycle.cancel(db, tender_id, escrow_locked=locked)
+    return lifecycle.cancel(db, tender_id, escrow_locked=locked, operator=who.role == "admin")
 
 
 def _open_state(state: auto_open.OpenState) -> dict[str, object]:
@@ -158,20 +162,32 @@ def _action(state: chain_actions.ActionState) -> dict[str, object]:
     return {"state": state.state, "error": message, "position": state.position}
 
 
+@router.get("/{tender_id}/outcome")
+def tender_outcome(tender_id: int, db: DbSession, who: Viewer):
+    from app.services.outcomes import snapshot
+    tender = lifecycle.get_tender(db,tender_id)
+    ensure_can_view(who,tender)
+    return snapshot(db,tender)
+
+
 @router.get("/{tender_id}/actions")
 def tender_actions(tender_id: int, db: DbSession, who: Viewer) -> dict[str, object]:
     """What the tender page needs for its Cardano buttons, and their progress."""
     tender = lifecycle.get_tender(db, tender_id)
     ensure_can_view(who, tender)
     from app.services.simulation import is_simulated
+    from app.services.integrity import payment_held
     return {
         "can_audit": who.role == "auditor" and auditor_assignment.can_audit(tender, who.user_id),
         "escrow_locked": chain_actions.escrow_is_real(db, tender),
         "no_winner": chain_actions.no_winner(db, tender),
+        "finality_pending": tender.status == "reveal" and chain_actions.finality_pending(db,tender),
+        "refund_request_blocked": db.scalar(select(RelayJob.id).where(RelayJob.tender_id == tender_id, RelayJob.status.in_(("pending","running","done"))).limit(1)) is not None,
         "revealed_bids": chain_actions.revealed_count(db, tender_id) if datetime.now(UTC) >= lifecycle.to_utc(tender.bidding_end) else 0,
         "refund_enabled": chain_actions.enabled("refund"),
         "release_enabled": chain_actions.enabled("release"),
         "simulated_payment": settings.profile == "test" and is_simulated(db,tender),
+        "payment_held": tender.status == "awarded" and payment_held(db,tender.id),
         "payment_plan_mismatch": tender.status == "awarded" and settlement.payment_mismatch(tender),
         "refund": _action(chain_actions.state_of(db, tender, "refund")),
         "release": _action(chain_actions.state_of(db, tender, "release")),
@@ -182,7 +198,7 @@ def tender_actions(tender_id: int, db: DbSession, who: Viewer) -> dict[str, obje
 def refund_tender(tender_id: int, db: DbSession, who: Buyer) -> dict[str, object]:
     """Cancel the tender and return the escrow to the buyer on Cardano (no winner set yet)."""
     _owned(db, tender_id, who)
-    return _action(chain_actions.request_refund(db, lifecycle.get_tender(db, tender_id, lock=True)))
+    return _action(chain_actions.request_refund(db, lifecycle.get_tender(db, tender_id, lock=True), operator=who.role == "admin"))
 
 
 @router.post("/{tender_id}/milestones/{position}/pay", status_code=202)

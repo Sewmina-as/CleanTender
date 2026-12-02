@@ -67,7 +67,7 @@ def test_exceptional_simulated_tenders(api,monkeypatch,scenario):
         t=db.get(Tender,tid);assert t.status==('awarded' if scenario=='tie' else 'cancelled')
         if scenario=='tie':assert t.winning_vendor_id==5
     r=c.get(base+'/trust-report').json();assert r['mode']=='placeholder' and r['escrow_transaction'] is None and r['midnight_contract'] is None
-    assert r['award_state']==('simulated' if scenario=='tie' else 'pending')
+    assert r['award_state']==('simulated' if scenario=='tie' else 'not_awarded')
 
 
 def test_refund_waits_for_finality(api,monkeypatch):

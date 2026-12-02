@@ -1,3 +1,4 @@
+import type {TenderOutcome} from "./tenderOutcome";
 export const API_URL = process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000";
 
 export type TenderStatus = "draft" | "open" | "reveal" | "awarded" | "completed" | "cancelled";
@@ -8,6 +9,7 @@ export type Tender = {
   description: string;
   qualification_requirements?: string;
   integrity_policy?: boolean;
+  outcome?: TenderOutcome | null;
   category: string;
   budget_lovelace: number;
   bidding_end: string;
@@ -98,7 +100,7 @@ export async function request<T>(path: string, init?: RequestInit): Promise<T> {
   return res.json() as Promise<T>;
 }
 
-export const listTenders = (filters: { creatorId?: number; assignedAuditorId?:number; status?: TenderStatus; includeDrafts?: boolean; limit?: number; offset?: number; query?: string; phase?: string; sort?: string; category?: string } = {}) => {
+export const listTenders = (filters: { creatorId?: number; assignedAuditorId?:number; status?: TenderStatus; includeDrafts?: boolean; includeOutcomes?: boolean; limit?: number; offset?: number; query?: string; phase?: string; sort?: string; category?: string } = {}) => {
   const params = new URLSearchParams({limit:String(filters.limit ?? 200)});
   if(filters.offset)params.set("offset",String(filters.offset));
   if(filters.query)params.set("q",filters.query);
@@ -109,6 +111,7 @@ export const listTenders = (filters: { creatorId?: number; assignedAuditorId?:nu
   if(filters.creatorId)params.set("creator_id",String(filters.creatorId));
   if(filters.status)params.set("status",filters.status);
   if(filters.includeDrafts)params.set("include_drafts","true");
+  if(filters.includeOutcomes)params.set("include_outcomes","true");
   return request<Tender[]>(`/tenders?${params}`);
 };
 export const getTender = (id: number) => request<Tender>(`/tenders/${id}`);

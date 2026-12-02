@@ -57,6 +57,7 @@ export default function BidForm({
   const [bidAda, setBidAda] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState("");
+  const [statusError,setStatusError]=useState("");
   const [receipt, setReceipt] = useState<BidReceipt | null>(null);
   const [stored, setStored] = useState(true);
   const [linked,setLinked]=useState<boolean|null>(null);
@@ -74,10 +75,11 @@ export default function BidForm({
   // Midnight mode: follow the bid until it is recorded on the ledger.
   const checkChain = useCallback(async (key: string) => {
     try {
-      const res = await fetch(`${API_URL}/tenders/${tenderId}/bids/${key}/status`, { cache: "no-store" });
-      if (res.ok) setChainStatus((await res.json()) as MidnightStatus);
+      const res = await fetch(`${API_URL}/tenders/${tenderId}/bids/${key}/status`, { cache: "no-store", signal:AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error("Bid status unavailable");
+      setChainStatus((await res.json()) as MidnightStatus);setStatusError("");
     } catch {
-      /* next tick */
+      setStatusError("Bid status could not be refreshed. Keep your original receipt; the transaction outcome may be unknown.");
     }
   }, [tenderId]);
   const chainBusy = chainStatus?.bid.state === "pending" || chainStatus?.bid.state === "running";
@@ -85,10 +87,10 @@ export default function BidForm({
     if (receipt) checkChain(receipt.bidderKey);
   }, [midnight, receipt, checkChain]);
   useEffect(() => {
-    if (!chainBusy || !receipt) return;
+    if (!receipt) return;
     const t = setInterval(() => checkChain(receipt.bidderKey), 5000);
     return () => clearInterval(t);
-  }, [chainBusy, receipt, checkChain]);
+  }, [receipt, checkChain]);
 
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
@@ -173,16 +175,18 @@ export default function BidForm({
           )}
         </div>
       ) : receipt ? (
-        <div className="callout ok" style={{ padding: "16px 18px" }}>
+        <div className={`callout ${!statusError&&!error&&chainStatus?.exists&&(!midnight||chainStatus.bid.state==="done"||chainStatus.bid.state==="none")?"ok":"info"}`} style={{ padding: "16px 18px" }}>
           <p style={{ fontWeight: 700, color: "#166534", margin: 0 }}>
-            {error || chainStatus?.exists === false ? "Submission not confirmed. Retry using the same receipt." : midnight && receipt.version === 3
-              ? chainStatus?.bid.state === "done" || (chainStatus?.exists && chainStatus.bid.state === "none")
+            {statusError ? "Bid status temporarily unavailable." : error || chainStatus?.exists === false ? "Submission not confirmed. Retry using the same receipt." : midnight && receipt.version === 3
+              ? chainStatus?.bid.state === "done"
                 ? "✔ Your sealed bid is recorded on Midnight."
+                : chainStatus?.exists && chainStatus.bid.state === "none" ? "Sealed commitment indexed; no website submission job recorded."
                 : chainStatus?.bid.state === "failed"
                   ? "✖ Your bid could not be recorded on Midnight."
-                  : "⏳ Your sealed bid is being recorded on Midnight… (about 1–2 minutes)"
+                  : chainBusy?"Your sealed bid is queued or processing on Midnight…":"Checking whether the sealed bid is recorded…"
               : chainStatus?.exists ? "✔ Your sealed bid is recorded." : "Checking bid submission…"}
           </p>
+          {statusError&&<p role="status">{statusError}</p>}
           {midnight && chainStatus?.bid.state === "failed" && (
             <pre className="sm" style={{ whiteSpace: "pre-wrap", color: "#7f1d1d", margin: "8px 0" }}>{chainStatus.bid.error}</pre>
           )}
@@ -196,7 +200,7 @@ export default function BidForm({
             {!stored && " This browser could not save it, so the download is your only copy."}
           </p>
           { (error || chainStatus?.exists === false || chainStatus?.bid.state === "failed") && (
-            <button className="btn" type="button" disabled={submitting} onClick={async () => {
+            <button className="btn" type="button" disabled={submitting||!chainStatus||Boolean(statusError)||chainBusy||onlineClosed} onClick={async () => {
               setSubmitting(true); setError("");
               try {
                 await postJson(`${API_URL}/tenders/${tenderId}/bids`, { bidder_key: receipt.bidderKey, commitment: receipt.commitment });

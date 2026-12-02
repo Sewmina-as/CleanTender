@@ -69,6 +69,16 @@ def collect(db,who):
     if who.role=='vendor':
         for m,t in db.execute(select(Milestone,Tender).join(Tender).where(Tender.winning_vendor_id==uid,Milestone.status=='released')):
             rows.append({'tender_id':t.id,'title':'Payment recorded','text':f'{t.title} · milestone {m.position+1} · {(m.amount_lovelace/1e6):g} ADA','href':f'/contracts/{t.id}#payments'})
+    from app.services.outcomes import snapshot
+    # Bounded historical refresh; only published/visible cancellations, or the owner's own draft.
+    if who.role in ('buyer','vendor','auditor','admin'):
+        condition = scope(who)
+        for t in db.scalars(select(Tender).where(Tender.status=='cancelled',condition).order_by(Tender.updated_at.desc(),Tender.id.desc()).limit(100)):
+            o=snapshot(db,t)
+            title={'no_bids':'No bids submitted','no_reveals':'No bids revealed','no_valid_bids':'No eligible winning bid','no_winner':'No winning bid recorded','buyer_cancelled':'Cancelled by buyer','operator_cancelled':'Cancelled by operator','draft_cancelled':'Draft withdrawn'}.get(o['reason'],'Procurement cancelled')
+            rows.append({'tender_id':t.id,'title':'Tender cancelled','text':f'{t.title} · {title}','href':f'/tenders/{t.id}','event_key':'cancellation'})
+            if o['refund_state']=='recorded' and who.role in ('buyer','auditor','admin'):
+                rows.append({'tender_id':t.id,'title':'Escrow refund recorded','text':f'{t.title} · Cardano refund reference available','href':f'/tenders/{t.id}#chain-history','event_key':o['refund_transaction']})
     # Stored per recipient, deduplicated across polls/worker runs. No secret or evidence content.
     ins=pg_insert if db.get_bind().dialect.name=='postgresql' else sqlite_insert
     for row in rows:

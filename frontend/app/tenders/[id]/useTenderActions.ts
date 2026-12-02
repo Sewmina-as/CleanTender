@@ -8,6 +8,9 @@ export type TenderActions = {
   escrow_locked: boolean;
   can_audit?: boolean;
   no_winner: boolean;
+  finality_pending?: boolean;
+  refund_request_blocked?: boolean;
+  payment_held?: boolean;
   revealed_bids: number;
   refund_enabled: boolean;
   release_enabled: boolean;
@@ -25,19 +28,22 @@ const busy = (a?: ActionState) => a?.state === "queued" || a?.state === "running
  */
 export function useTenderActions(tenderId: number, onSettled?: () => void) {
   const [actions, setActions] = useState<TenderActions | null>(null);
+  const [statusError,setStatusError] = useState("");
   const wasBusy = useRef(false);
 
   const refresh = useCallback(async () => {
     try {
-      const res = await fetch(`${API_URL}/tenders/${tenderId}/actions`, { cache: "no-store", headers:authHeaders() });
-      if (!res.ok) return;
+      const res = await fetch(`${API_URL}/tenders/${tenderId}/actions`, { cache: "no-store", headers:authHeaders(), signal:AbortSignal.timeout(10000) });
+      if (!res.ok) throw new Error("Action status unavailable");
       const a = (await res.json()) as TenderActions;
       setActions(a);
+      setStatusError("");
       const nowBusy = busy(a.refund) || busy(a.release);
       if (wasBusy.current && !nowBusy) onSettled?.();
       wasBusy.current = nowBusy;
     } catch {
-      /* try again on the next tick */
+      setStatusError("Action status could not be refreshed. Controls are paused until the next successful check.");
+      setActions(null);
     }
   }, [tenderId, onSettled]);
 
@@ -60,5 +66,5 @@ export function useTenderActions(tenderId: number, onSettled?: () => void) {
     [tenderId, refresh],
   );
 
-  return { actions, refresh, start, busy: anyBusy };
+  return { actions, refresh, start, busy: anyBusy, statusError };
 }

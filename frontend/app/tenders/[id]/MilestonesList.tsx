@@ -53,7 +53,7 @@ export default function MilestonesList({
     listMilestones(tenderId).then(setMilestones).catch(() => undefined);
     refreshTender();
   }, [tenderId, router]);
-  const { actions, start: startAction } = useTenderActions(tenderId, reloadMilestones);
+  const { actions, start: startAction, statusError } = useTenderActions(tenderId, reloadMilestones);
   const payOnChain = Boolean(actions?.escrow_locked && actions?.release_enabled);
   const release = actions?.release;
   async function payMilestone(position: number) {
@@ -116,6 +116,8 @@ export default function MilestonesList({
     setError("");
   }
 
+  if (tenderStatus === "cancelled") return <section className="block"><h2>Original milestone plan</h2><p className="callout info">This tender was cancelled before award. The planned milestones are not active payment obligations. Review the outcome and refund evidence in Overview.</p><ul className="list">{milestones.map(m=><li key={m.position}>Milestone {m.position+1} · {ada(m.amount_lovelace)} ADA (planned)</li>)}</ul></section>;
+
   if (milestones.length === 0) {
     return (
       <section className="block">
@@ -152,6 +154,9 @@ export default function MilestonesList({
       )}
 
       {awaitingCompletion&&<div className="callout info" role="status">All milestones are marked released. Awaiting the recorded final completion state.</div>}
+      {isAwarded&&!actions&&<p className="callout info" role="status">{statusError||"Checking payment availability…"}</p>}
+      {isAwarded&&actions?.escrow_locked&&!actions.release_enabled&&<p className="callout info">Website payments are not configured. Ask the operator to check settlement configuration.</p>}
+      {actions?.payment_held && <p role="alert" className="callout info">New payments suspended: an unresolved formal dispute must be resolved by an authorized administrator. Already dispatched transactions cannot be reversed.</p>}
       {actions?.payment_plan_mismatch && <p role="alert" className="err">Payment blocked: the confirmed winning price does not match the escrow payment plan. Operator reconciliation is required.</p>}
       {error && <p role="alert" className="err" style={{ marginBottom: 16 }}>{error}</p>}
 
@@ -204,7 +209,7 @@ export default function MilestonesList({
                   {escrowVersion === 2 && m.status === "approved" && !m.auditor_approved_at && (
                     isAwarded && user?.role === "auditor" && actions?.can_audit ? <button type="button" className="btn btn-sm" onClick={async () => { try { await auditMilestone(tenderId, m.position); setMilestones(await listMilestones(tenderId)); refreshTender(); } catch (err) { setError(err instanceof Error ? err.message : "Audit failed"); } }}>Authorize payment</button> : <span className="muted sm">Waiting for auditor</span>
                   )}
-                  {canManage && m.status === "approved" && actions?.simulated_payment && !!m.auditor_approved_at && <button className="btn" disabled={actionLoading!==null} onClick={async()=>{setActionLoading(m.position);setError("");try{await request(`/tenders/${tenderId}/milestones/${m.position}/simulate-payment`,{method:"POST"});reloadMilestones()}catch(e){setError(e instanceof Error?e.message:"Simulation failed")}finally{setActionLoading(null)}}}>Simulate payment (no funds)</button>}
+                  {canManage && m.status === "approved" && actions?.simulated_payment && !!m.auditor_approved_at && <button className="btn" disabled={actionLoading!==null||Boolean(actions?.payment_held)} onClick={async()=>{setActionLoading(m.position);setError("");try{await request(`/tenders/${tenderId}/milestones/${m.position}/simulate-payment`,{method:"POST"});reloadMilestones()}catch(e){setError(e instanceof Error?e.message:"Simulation failed")}finally{setActionLoading(null)}}}>Simulate payment (no funds)</button>}
                   {canManage && m.status === "approved" && payOnChain && (escrowVersion === 1 || !!m.auditor_approved_at) && (
                     release && (release.state === "queued" || release.state === "running") && release.position === m.position ? (
                       <span className="pill2 approved" role="status">Paying on Cardano…</span>
@@ -212,7 +217,7 @@ export default function MilestonesList({
                       <button
                         type="button"
                         className="btn btn-sm"
-                        disabled={Boolean(actions?.payment_plan_mismatch || (release && (release.state === "queued" || release.state === "running" || release.state === "failed")) || (m.position > 0 && milestones.find(previous => previous.position === m.position - 1)?.status !== "released"))}
+                        disabled={Boolean(actions?.payment_held || actions?.payment_plan_mismatch || (release && (release.state === "queued" || release.state === "running" || release.state === "failed")) || (m.position > 0 && milestones.find(previous => previous.position === m.position - 1)?.status !== "released"))}
                         onClick={() => payMilestone(m.position)}
                         style={{ padding: "6px 14px", fontSize: ".7rem", background: "linear-gradient(135deg, #10b981, #059669)" }}
                       >
@@ -224,6 +229,7 @@ export default function MilestonesList({
                     <button
                       type="button"
                       className="btn btn-sm"
+                      disabled={Boolean(actions?.payment_held)}
                       onClick={() => setOpenReleaseForm(openReleaseForm === m.position ? null : m.position)}
                       style={{
                         padding: "6px 14px",
@@ -261,7 +267,7 @@ export default function MilestonesList({
                   <pre style={{ whiteSpace: "pre-wrap", margin: "6px 0 0", fontSize: ".76rem" }}>{release.error}</pre>
                 </div>
               )}
-              {canManage && m.status === "approved" && !payOnChain && !actions?.simulated_payment && actions?.escrow_locked === false && openReleaseForm === m.position && (
+              {canManage && m.status === "approved" && !payOnChain && !actions?.simulated_payment && !actions?.payment_held && actions?.escrow_locked === false && openReleaseForm === m.position && (
                 <div style={{ marginTop: 16, paddingTop: 14, borderTop: "1px dashed rgba(46,42,92,.15)" }}>
                   <div className="field" style={{ fontSize: ".82rem" }}>
                     <div style={{ display: "flex", justifyContent: "space-between", alignItems: "center" }}>

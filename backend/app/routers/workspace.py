@@ -64,7 +64,9 @@ def participation_record(db,t,user_id,now):
     visit=db.get(TenderVisit,(user_id,t.id))
     states=[own_bid_state(db,b,t,now) for b in bids]
     # No prices, keys, commitments, job payloads, or other supplier identities in this projection.
-    return {'id':t.id,'title':t.title,'category':t.category,'phase':phase(t,now),
+    from app.services.outcomes import snapshot
+    outcome = snapshot(db,t,now) if t.status == 'cancelled' else None
+    return {'id':t.id,'title':t.title,'category':t.category,'phase':phase(t,now),'outcome':outcome,
             'bidding_end':to_utc(t.bidding_end),'reveal_end':to_utc(t.reveal_end),
             'bid_states':states,'questions':qs[0],'unanswered':qs[0]-qs[1],
             'saved':db.get(TenderBookmark,(user_id,t.id)) is not None,

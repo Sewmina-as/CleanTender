@@ -139,7 +139,7 @@ def finality_pending(db: Session, tender: Tender) -> bool:
     )
 
 
-def request_refund(db: Session, tender: Tender) -> ActionState:
+def request_refund(db: Session, tender: Tender, *, operator: bool = False) -> ActionState:
     if tender.status == "open" and datetime.now(UTC) >= to_utc(tender.bidding_end):
         raise ConflictError("bidding_closed", "Bidding has ended; wait for the reveal phase.")
     if tender.status not in ("open", "reveal"):
@@ -155,7 +155,7 @@ def request_refund(db: Session, tender: Tender) -> ActionState:
         raise ConflictError("relay_in_progress", "Wait until winner selection has finished before requesting a refund.")
     if not escrow_is_real(db, tender):
         raise ConflictError("no_escrow", "Nothing is locked on Cardano for this tender: cancel it directly.")
-    return _request(db, tender, "refund", {})
+    return _request(db, tender, "refund", {"reason": "no_winner" if tender.status == "reveal" else "operator_cancelled" if operator else "buyer_cancelled"})
 
 
 def prev_tx_for(tender: Tender, position: int) -> str | None:
@@ -284,11 +284,15 @@ def step(db: Session) -> None:
             st = state_of(db, tender, kind)
             if st.state != "queued":
                 continue
+            reason = None
             if kind == "refund":
+                request = _latest(db,tender.id,"refund")
+                reason = "operator_cancelled" if request and request.payload.get("reason") == "operator_cancelled" else "buyer_cancelled"
                 if tender.status == "reveal" or datetime.now(UTC) >= to_utc(tender.bidding_end):
                     if tender.status != "reveal" or not no_winner(db, tender):
                         _fail(db, tender.id, kind, "Bidding/reveal state changed; refund not sent.")
                         continue
+                    reason = "no_winner"
                     if settings.midnight_mode:
                         if finality_pending(db, tender):
                             # Leave the request queued, not failed: no transaction has been sent.
@@ -303,6 +307,11 @@ def step(db: Session) -> None:
                                 or info.min_bid != str(settlement.minimum_bid([m.amount_lovelace for m in tender.milestones]))))):
                             _fail(db, tender.id, kind, "Midnight does not confirm a closed reveal with no winner.")
                             continue
+                        from app.services.outcomes import record_no_winner, reason_from_counts
+                        # Reader must explicitly supply the bid list before differentiating no bids/reveals.
+                        if "bids" in info.model_fields_set:
+                            reason = reason_from_counts(len(info.bids),sum(b.revealed_amount is not None for b in info.bids))
+                        record_no_winner(db,tender.id,source="midnight",reason=reason)
                 values = {"escrow_tx": tender.escrow_tx or ""}
             else:
                 from app.services.integrity import payment_held
@@ -339,7 +348,7 @@ def step(db: Session) -> None:
             os.close(fd)
             _running[tender.id] = _Run(kind, st.position, proc, log_path, datetime.now(UTC))
             record_event(db, chain="cardano", event_type=f"{kind}_started", tender_id=tender.id,
-                         tx_hash=None, payload={"position": st.position})
+                         tx_hash=None, payload={"position": st.position, **({"reason": reason} if kind == "refund" else {})})
             db.commit()
             return
         db.rollback()
