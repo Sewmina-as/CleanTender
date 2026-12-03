@@ -1,8 +1,8 @@
-# Demo runbook — v1.0.0 release candidate
+# Demo runbook
 
 ## Release gate (operator signs off)
 
-Record actual results, not assumed passes. Run `node frontend/install-3d.cjs`, then `powershell -ExecutionPolicy Bypass -File .\check-v1.ps1` at the project root. Verify migrations on a backup/isolated database first; launch demo profile. The live checks below are not performed in the packaged environment.
+Record actual results, not assumed passes. After installing dependencies, run `powershell -ExecutionPolicy Bypass -File .\check-v1.ps1` at the project root. Verify migrations on a backup/isolated database first; launch demo profile. The live checks below are not performed in the packaged environment.
 
 - [ ] Full production build / TypeScript / all offline tests pass locally.
 - [ ] `/health`, `/ready`, `/config/chain` report expected demo settings; worker heartbeat and WSL container health checked.
@@ -17,7 +17,7 @@ Computer equipment procurement; 10 ADA budget; milestones 2, 3, 5 ADA; vendor A 
 
 1. Admin: verify readiness, buyer/vendor/auditor accounts, no production credentials on screen.
 2. Buyer: create draft, add requirements and milestones, upload a test document, publish. Confirm escrow and Midnight reference, assigned auditor.
-3. Vendors: connect separate Preprod payout wallets, submit bids, download receipts. Verify buyer API, public list and trust report do not disclose prices or private identities before reveal. Verify unrelated users cannot manage drafts.
+3. Vendors: submit qualification and conflict declarations where required; the assigned auditor records eligibility before bidding. Connect separate Preprod payout wallets, submit bids, download receipts. Verify buyer API, public list and trust report do not disclose prices or private identities before reveal. Verify unrelated users cannot manage drafts.
 4. After the bidding deadline, reveal each receipt before cutoff. Test incorrect secret/amount in a separate safe test; no private secret shown in recording. Confirm both prices and synchronized phase UI. After reveal/finality, expected winner B; inspect award, verify supplier identity and access; losing vendor denied contract.
 5. Vendor B: submit evidence. Buyer reviews; auditor requests correction before authorization; vendor resubmits; buyer accepts; independent auditor authorizes. Check other accounts cannot pay. Repeat all milestones in order; inspect each Cardano transaction and final refund. Buyer sees contract completion.
 6. Public: open Transparency > Trust report. Show actual recorded references, approvals, and budget difference; print/save PDF or download JSON. Compare transactions in Preprod explorer and Midnight reader independently.

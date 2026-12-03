@@ -1,6 +1,4 @@
-> **Baseline reference (v1.0.2).** For additive v1.0.3 API, schema, configuration and acceptance changes, see [Integrity release notes](../hackathon/V1.0.3-RELEASE.md).
-
-# Configuration reference — CleanTender v1.0.2
+# Configuration reference — CleanTender
 
 [← Main README](../../README.md)
 

@@ -1,6 +1,4 @@
-> **Baseline reference (v1.0.2).** For additive v1.0.3 API, schema, configuration and acceptance changes, see [Integrity release notes](../hackathon/V1.0.3-RELEASE.md).
-
-# Release acceptance worksheet — CleanTender v1.0.2
+# Release acceptance worksheet — CleanTender
 
 [← Main README](../../README.md)
 
@@ -31,6 +29,12 @@ Record actual results. Leave unknowns blank; do not mark a check passed solely b
 - [ ] Supplier submits evidence; buyer returns/resubmits/accepts; assigned auditor reviews and authorizes.
 - [ ] Sequential settlement, exact amounts and final refund outputs verified; no unauthorized or duplicate payments.
 - [ ] Completion and Trust Report distinguish actual recorded transactions, pending and simulated records.
+
+- [ ] Required qualification and conflict declarations remain private; assigned auditor approves/rejects before cutoff; unapproved vendor cannot bid.
+- [ ] One supplier account cannot submit a second bidder key; correct identical retries remain safe.
+- [ ] Formal disputes prevent new payment dispatch; authorized resolution clears holds only when all are resolved.
+- [ ] Cancellation reason, no-winner decision, refund progress and unknown status remain distinct.
+- [ ] Royal crest, light/dark appearance, scroll progress, responsive layout, avatar fallback and reduced motion verified in browser.
 
 ## Exceptional scenarios
 

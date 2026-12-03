@@ -1,10 +1,10 @@
-# v1.0.1 final — Windows/WSL reliability and recovery
+# WSL reliability and recovery
 
-## Incident observed in v1.0.0 (tender 33)
+[← Project README](../../README.md)
 
-The supplied log records successful opening, both bids, and both reveals. On the final read, the WSL service returned `Wsl/Service/0x80072746` (exit 4294967295); the next attempts returned `ECONNREFUSED`. The UTF-16-style NUL bytes in the service error were passed into `relay_jobs.last_error`, where PostgreSQL rejected the update. The retry transaction was not committed. The log shows the failure occurred during the reader, before the Cardano relay call in that particular attempt. It does not establish the current on-chain state or the root cause of the WSL outage.
+A lost WSL/indexer connection or an interrupted subprocess can leave an operation uncertain. Check actual ledger evidence before retrying.
 
-## Code fixes
+## Diagnostic safeguards
 
 - Capture subprocess streams as bytes, independently decode UTF-8/UTF-16 (BOM and ASCII-heavy BOM-less WSL errors), and sanitize diagnostics before writing PostgreSQL TEXT/JSONB. Do not strip arbitrary NUL characters from machine-readable JSON or transaction output.
 - Use the same decoder for the redirected opening, bidding/reveal, refund and payment logs. On reader failure, preserve the beginning and end of the diagnostic, not just the final Node stack trace.
@@ -12,12 +12,6 @@ The supplied log records successful opening, both bids, and both reveals. On the
 - Require explicit administrator confirmation on a failed relay requeue; check Blockfrost's original escrow output consumption state and refuse if unknown or spent. This is not a mempool/finality proof: the operator must also rule out pending/unindexed submissions. The check uses `GET /txs/{hash}/utxos` (https://docs.blockfrost.io/) and fails closed if `consumed_by_tx` is absent. A spent escrow is a reconciliation task, not a reason to create a new award.
 - The bundled WSL stdout-only reader now performs optional bid polling off the main worker thread, with one read in flight, a backoff on connection failures and a check that the tender/contract is still current before applying a snapshot. The final award reader remains authoritative. Legacy shared-output readers are still serialized. Transaction-producing operations remain serialized and final award/refund reads and Cardano milestone sync can still block their own worker step. Do not run multiple workers to bypass this.
 - The admin system-health panel reports the most recent worker contract read and whether it failed, succeeded or is stale. This is not a guarantee of network, proof-server or transaction health. Worker logs show command durations and slow steps.
-
-## Install over v1.0.0 or original v1.0.1
-
-1. Stop the frontend, API and worker. Back up project and PostgreSQL database.
-2. Extract the final incremental archive over `D:\Workspace\CleanTender`. It includes the original workspace refinement and the WSL/recovery fixes. Preserve `.env`, npm manifests, wallets, receipts and blockchain runtime.
-3. From PowerShell at project root, if necessary run `node frontend/install-3d.cjs` (network needed). Run `powershell -ExecutionPolicy Bypass -File .\check-v1.ps1`. This does not spend funds. The original v1.0.1 `tender_visits` migration is still required if upgrading directly from v1.0.0; the launcher applies it. No additional schema or contract changes are introduced by this reliability patch.
 
 ## Restore the actual services (read-only checks first)
 
@@ -29,9 +23,9 @@ docker compose ps -a
 docker compose logs --tail=60 node indexer proof-server
 ```
 
-If the original containers exist but are stopped, run `docker compose start`, then verify service health and the configured ports. Do not remove or recreate containers or volumes, reset wallet state, or create a replacement Midnight contract for tender 33. If the original network cannot be recovered, preserve logs and state for reconciliation; the patch cannot reconstruct a lost chain.
+If the original containers exist but are stopped, run `docker compose start`, then verify service health and the configured ports. Do not remove or recreate containers or volumes, reset wallet state, or create a replacement Midnight contract for the affected tender. If the original network cannot be recovered, preserve logs and state for reconciliation; the application cannot reconstruct a lost chain.
 
-## Recover tender 33 / relay job 11
+## Reconcile an uncertain relay (example tender ID 33)
 
 Run these read-only SQL queries in pgAdmin:
 

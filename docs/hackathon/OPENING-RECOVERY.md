@@ -1,22 +1,10 @@
-# v1.0.3 — Opening recovery patch
+# Opening recovery
 
-Target: the supplied v1.0.3 release, one worker, standard demo profile and the existing local Midnight runtime. No migrations, smart contract recompilation, wallet replacement, package installation or database reset. This is not a production-grade recovery protocol.
+[← Project README](../../README.md)
 
-## Install
+For a failed draft in the local demo profile. Do not reset chain state, wallets or volumes.
 
-Stop the API, frontend, worker, and all manual opening/chain CLI processes (including any child in WSL). Back up PostgreSQL, the project and `.cleantender-open` journals. Extract the patch into the project root and review `git diff`. Copy the updated `midnight-hello/scripts/deploy-tender.ts` and `session.ts` into the actual WSL runtime. From Ubuntu:
-
-```bash
-cp /mnt/d/Workspace/CleanTender/midnight-hello/scripts/{deploy-tender,session}.ts ~/cleantender/midnight-hello/scripts/
-cd ~/cleantender/midnight-hello
-docker compose start
-docker compose ps
-MIDNIGHT_NETWORK=local yarn wait:dust
-```
-
-Do not reset the chain or remove volumes. Local deployment checks TCP reachability of the three configured local ports before wallet startup; this is not a full health, wallet, or proof verification. For non-local networks this port check is skipped.
-
-## Recover a failed draft (e.g. tender 39)
+## Inspect and recover a failed draft (example tender ID 39)
 
 The utility is intentionally operator-only and offline. Keep API, worker and manual blockchain operations stopped throughout. Do not assume stopping a parent process stopped its WSL children. Check previous complete logs, Midnight ledger/deployment history and Cardano wallet/escrow history for **all** attempts for this tender. Missing addresses, a failed exit, and a sync error do not by themselves prove no transaction was submitted. If you cannot establish no deployment or funding, do NOT reset. Recover the existing chain state through an administrator; if necessary prepare a separate demo tender only after resolving any uncertain funding. Never alter a deployed contract's deadlines.
 
@@ -40,7 +28,7 @@ At the prompt type `RESET 39 NO CHAIN WRITES` only if true. This archives the or
 
 Start the normal demo launcher, refresh the tender page, open **Edit draft / attach documents**, set bidding end at least 60 minutes from now and reveal end another 30 minutes later, save, and click **Open bidding automatically**. Confirm the updated deadlines in the page. The actual minimum is ten minutes plus your online cutoff; the worker rechecks it before launching. A deployment that consumes the available lead time can still require reconciliation.
 
-## Changes and limits
+## Safeguards and limits
 
 - Failed drafts stay frozen until operator reset. Queued/running and published tenders remain protected. Same-terms retry of known contract/escrow still follows the original journal; legacy journals with unrecorded deployment and newly uncertain Midnight submissions cannot automatically redeploy. Operator-supplied known addresses must be independently verified.
 - New `deploySubmitting` journal flag is saved before invoking the Midnight deployment subprocess and cleared on success. A subprocess failure or timeout leaves it uncertain; no automatic inference from stderr is used to reset it.

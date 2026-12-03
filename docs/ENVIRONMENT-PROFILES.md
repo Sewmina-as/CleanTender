@@ -4,19 +4,19 @@ One codebase, three runtime configurations. Run from the project root in a fresh
 
 | Profile | backend settings | Web/API ports | Behavior |
 |---|---|---|---|
-| demo | .env (existing) | 3000/8000 | Shared demo accounts; existing testnet integration |
+| demo | .env (existing) | 3000/8000 | Shared demo accounts; local Midnight and Cardano Preprod integration |
 | test | .env.test | 3001/8001 | Separate database, no demo credentials, database-only placeholders, external chain commands disabled |
 | production | .env.production | 3002/8002 | Separate database, individually provisioned accounts, real testnet references required, production frontend build |
 
 Production means hardened deployment configuration, NOT mainnet readiness. Cardano remains Preprod; Midnight must use a separately provisioned runtime. Do not deploy with real money. Demo retains existing storage, wallets and receipts. Different web ports isolate browser storage. Do not clear browser storage containing unrevealed receipts. The launcher will not allow another profile's ports to be in use; ensure any old worker without a listening port is also stopped.
 
-## Demo (existing installation)
+## Demo (local installation)
 
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\start-windows.ps1 -Profile demo -Dev
 ```
 
-Existing .env must contain distinct random JWT_SECRET and ADMIN_API_KEY, at least 32 characters. Do not rotate working secrets unnecessarily; if rotation is needed, coordinate service scripts, and sign in again. Demo may bind the existing database without discarding records. The backend demo gate supplies shortcuts including admin only in this profile. Access http://localhost:3000.
+The configured .env must contain distinct random JWT_SECRET and ADMIN_API_KEY, at least 32 characters. Do not rotate working secrets unnecessarily; if rotation is needed, coordinate service scripts, and sign in again. Initialize a dedicated demo database; keep its existing records on subsequent startups. The backend demo gate supplies shortcuts including admin only in this profile. Access http://localhost:3000.
 
 ## Test (one-time setup)
 

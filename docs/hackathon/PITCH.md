@@ -18,7 +18,7 @@ Replace placeholders with actual team members, event name, demo URLs and verifie
 
 - Why not a database? Database handles management and private files; contracts enforce commitment consistency and constrain escrow spending. The trusted relay is a limitation.
 - Is it zero knowledge end-to-end? No. Midnight supports programmable privacy; this prototype's concrete confidentiality mechanism is sealed commitments and reveal. The platform operator can link accounts to bids, and valid prices become public. Do not claim operator-independent anonymity.
-- Is lowest price always best? No. MVP supports feasible price-only selection with informational qualifications; quality/eligibility screening and multi-criteria evaluation are future work.
+- Is lowest price always best? No. MVP supports feasible price-only selection after required application-level qualification review; richer independent identity verification and multi-criteria evaluation are future work.
 - What if no one reveals? No winner is fabricated. Real refund waits for verified closed state, finality and pending job checks; simulation cancels without funds.
 - What if a payment fails? The system blocks blind re-submission of uncertain writes; operator reconciliation with actual escrow output is required.
 - Are these real funds? No, Cardano Preprod test ADA; local Midnight chain. The production profile is restricted testnet staging, not mainnet.
