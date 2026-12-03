@@ -1,0 +1,110 @@
+/* [project]/app/outcome.css [app-client] (css) */
+.outcome-panel {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  gap: 1rem;
+  margin: 1rem 0;
+  display: grid;
+}
+
+.outcome-heading, .outcome-finance {
+  align-items: flex-start;
+  gap: 1rem;
+  display: flex;
+}
+
+.outcome-heading > div:last-child, .outcome-finance > div {
+  flex: 1;
+  min-width: 0;
+}
+
+.outcome-heading h2, .outcome-finance h3 {
+  margin: .3rem 0;
+}
+
+.outcome-heading p, .outcome-finance p {
+  color: var(--muted);
+  margin: .35rem 0;
+  line-height: 1.6;
+}
+
+.outcome-symbol {
+  background: var(--surface-alt);
+  width: 48px;
+  height: 48px;
+  color: var(--accent);
+  border-radius: 14px;
+  flex: none;
+  place-items: center;
+  display: grid;
+}
+
+.outcome-closed .outcome-symbol {
+  background: var(--ct-surface-fce8e8, #fce8e8);
+  color: var(--ct-text-9f3030, #9f3030);
+}
+
+.outcome-facts {
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: .65rem;
+  display: grid;
+}
+
+.outcome-facts > div {
+  border: 1px solid var(--line);
+  background: var(--surface-alt);
+  border-radius: 12px;
+  gap: .3rem;
+  padding: .85rem;
+  display: grid;
+}
+
+.outcome-facts small {
+  color: var(--muted);
+}
+
+.outcome-facts strong {
+  color: var(--ink);
+  font-size: 1.12rem;
+}
+
+.outcome-finance {
+  border-top: 1px solid var(--line);
+  padding-top: 1rem;
+}
+
+.outcome-panel > .dash-secondary {
+  justify-self: start;
+}
+
+.outcome-finance a {
+  margin-top: .5rem;
+  display: inline-block;
+}
+
+.outcome-panel p {
+  max-width: 75ch;
+}
+
+.outcome-refresh {
+  margin: 1rem 0;
+}
+
+@media (max-width: 560px) {
+  .outcome-facts {
+    grid-template-columns: 1fr;
+  }
+
+  .outcome-heading, .outcome-finance {
+    gap: .65rem;
+  }
+
+  .outcome-symbol {
+    width: 38px;
+    height: 38px;
+  }
+}
+
+/*# sourceMappingURL=app_outcome_css_bad6b30c._.single.css.map*/

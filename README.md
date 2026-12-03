@@ -8,9 +8,9 @@
 
 By **Horosyx** · Developed by **Team Horous**
 
-![Stage](https://img.shields.io/badge/stage-hackathon%20MVP-163050) ![Network](https://img.shields.io/badge/network-testnet%20only-B58B35) ![Frontend](https://img.shields.io/badge/frontend-Next.js-222222) ![Backend](https://img.shields.io/badge/backend-FastAPI-008C80)
+[![License: Apache 2.0](https://img.shields.io/badge/License-Apache%202.0-B58B35.svg)](LICENSE) ![Stage](https://img.shields.io/badge/stage-hackathon%20MVP-163050) ![Network](https://img.shields.io/badge/network-testnet%20only-B58B35) ![Frontend](https://img.shields.io/badge/frontend-Next.js-222222) ![Backend](https://img.shields.io/badge/backend-FastAPI-008C80)
 
-[Features](#features) · [Architecture](#architecture) · [Installation](#installation) · [Usage](#usage) · [Validation](#validation) · [Documentation](#documentation)
+[Overview](#overview) · [Innovation](#why-two-blockchains) · [Architecture](#architecture) · [Reviewer guide](#reviewer-guide) · [Installation](#installation) · [Validation](#validation) · [Documentation](#documentation)
 
 </div>
 
@@ -22,6 +22,37 @@ By **Horosyx** · Developed by **Team Horous**
 CleanTender brings sealed tender competition, supplier qualification, evidence-based award decisions and milestone settlement into a single procurement workflow. A buyer publishes an opportunity, vendors commit and reveal bids, Midnight tracks the lowest valid revealed price, and an application relay records the award against a Cardano escrow. Delivery evidence is reviewed by the buyer and assigned auditor before eligible payments are released.
 
 The platform aims to make decisions easier to inspect without exposing sealed bid prices prematurely. It does not guarantee that physical delivery is satisfactory, eliminate collusion or replace applicable procurement rules.
+
+## Problem and motivation
+
+Procurement must reconcile two competing requirements: bid prices should remain confidential during competition, but award and payment decisions should be inspectable afterwards. Early disclosure creates opportunities for strategic undercutting; fragmented approvals make it harder to connect an award to the work delivered and the funds paid. A conventional database can support these workflows, but it places enforcement and evidence custody primarily with the operator.
+
+CleanTender explores a different division of responsibility: a contract-enforced sealed-bid protocol for competition, a separate escrow for funds, and an application for identities, evidence and human decisions. The prototype is intended for procurement teams, suppliers and independent reviewers. Its starting objective is reproducible, accountable procurement—not a claim that technology alone prevents corruption.
+
+See [research background and pilot plan](docs/hackathon/RESEARCH.md) for the literature, external evidence and proposed evaluation.
+
+## Why two blockchains
+
+| Responsibility | Design choice | What a reviewer can inspect |
+| --- | --- | --- |
+| Sealed competition | Midnight Compact contract stores commitments and validates reveals, deadlines and price bounds | Contract source, bid commitments, verified public reveals and winner state |
+| Value custody and payment | Cardano Preprod V2 Aiken validator holds test ADA and enforces escrow transitions | Validator source, escrow inputs/outputs, award and milestone transactions |
+| Operational accountability | FastAPI and PostgreSQL coordinate identity, qualification, evidence, approval, dispute holds and jobs | API, data model, role permissions and recorded Trust Report evidence |
+
+The two ledgers have complementary responsibilities; neither is used merely as a database replacement. The application relay is a **trusted integration boundary**, not a trustless proof bridge. Reviewers should distinguish contract-enforced rules from application-enforced controls.
+
+### Confidential bidding protocol
+
+The browser creates a random 32-byte secret and computes a tender-bound commitment using the deployed contract's encoding. The source defines an anonymous bidder key and a commitment in the following conceptual form:
+
+```text
+bidderKey  = SHA-256(secret)
+commitment = SHA-256(le64(tenderId) || secret || le64(amount) || payoutKey)
+```
+
+`le64` denotes an eight-byte little-endian integer; use the actual implementation and Compact `persistentHash` encoding rather than an independently improvised encoding. `payoutKey` is the 28-byte Cardano payment key hash. Only the key and commitment are submitted during the bidding window; the vendor must preserve the private receipt. During reveal, the contract validates the opening, tender binding, payout binding, time window and price bounds. Only valid reveals compete. The lowest valid price wins; equal prices retain the first valid reveal. Reveal data becomes public intentionally. This is not permanent bid anonymity or protection against a compromised browser.
+
+Inspect [the Compact contract](midnight-hello/contracts/tender.compact) and [Cardano validator source](blockchain/escrow-v2/validators/). An unrevealed commitment cannot become a winning bid; cancellation and refund require the appropriate verified outcome and escrow state.
 
 ## Features
 
@@ -61,6 +92,59 @@ flowchart TD
 
 See [architecture and trust boundaries](docs/hackathon/ARCHITECTURE.md) and the [operator guide](docs/OPERATOR-GUIDE.md#6-blockchain-design) for the detailed lifecycle and custody model. The application relay and managed signing keys are trusted components; reveal data becomes public by design.
 
+## Procurement lifecycle and roles
+
+```mermaid
+flowchart LR
+    D[Draft] --> O[Confirm escrow and opening]
+    O --> C[Commit window]
+    C --> R[Reveal window]
+    R --> V{Verified outcome}
+    V -->|Valid winner| A[Award escrow]
+    V -->|No eligible winner| X[Cancel and reconcile refund]
+    A --> E[Delivery evidence]
+    E --> B[Buyer acceptance]
+    B --> I[Assigned auditor authorization]
+    I --> P[Eligible milestone release]
+    P -->|More milestones| E
+    P -->|Final milestone| S[Completion and surplus return]
+```
+
+The diagram represents the intended business lifecycle, not an exact enumeration of every database state. Pending, failed and uncertain jobs require reconciliation; a disputed payment may be held before dispatch. See [integrity and exceptional outcomes](docs/INTEGRITY-AND-OUTCOMES.md).
+
+| Role | Responsibilities | Authority boundary |
+| --- | --- | --- |
+| Buyer | Define requirements, budget and milestones; open tender; review delivery | Cannot reveal another supplier's bid or unilaterally authorize audited payment |
+| Vendor | Submit qualification where required, commit, reveal and deliver evidence | Cannot access other suppliers' private receipts or control another vendor's contract |
+| Auditor | Independently review qualification and eligible milestone approvals | Assigned tender/contract scope; does not select an arbitrary winner |
+| Administrator | Provision privileged accounts, inspect operations, resolve application disputes | Does not replace the contract award rule; operator and signing access remain trusted |
+| Public visitor | Discover published tenders and inspect permitted Trust Reports | Private declarations, credentials and receipts remain restricted |
+
+## Reviewer guide
+
+### Where to start
+
+| Review objective | Entry point |
+| --- | --- |
+| Understand the submission in minutes | This README, architecture diagram and [demo runbook](docs/hackathon/DEMO-RUNBOOK.md) |
+| Review the Midnight contribution | [Compact contract](midnight-hello/contracts/tender.compact), [runtime scripts](midnight-hello/scripts/), [integration tests](midnight-hello/src/test/) |
+| Review the Cardano contribution | [V2 validator](blockchain/escrow-v2/), [transaction and settlement scripts](blockchain/scripts/) |
+| Inspect integration and role boundaries | [FastAPI application](backend/app/), [worker](backend/app/workers/run.py), [API reference](docs/reference/API.md) |
+| Review UX and workflows | [Next.js routes](frontend/app/), [frontend tests](frontend/tests/), [operator guide](docs/OPERATOR-GUIDE.md) |
+| Reproduce and assess evidence | Installation below, [acceptance worksheet](docs/reference/RELEASE-CHECKLIST.md) and actual testnet references from a local run |
+
+### Example demonstration
+
+A buyer publishes a computer-equipment tender with a 10 ADA budget and three nominal milestones of 2, 3 and 5 ADA. Two eligible vendors commit 8 and 7 ADA respectively, then reveal in the allowed window. The expected winner is the 7 ADA vendor. The V2 escrow example locks 12 ADA (budget plus reserve); proportional milestone payments are 1.4, 2.1 and 3.5 ADA, with 5 ADA returned at final settlement (including reserve, excluding transaction fees). These are **illustrative test inputs and expected arithmetic**, not completed transaction evidence or measured savings.
+
+The demonstration should show that the buyer cannot inspect sealed prices, verify the award after finality, require buyer and auditor approvals, reconcile actual payment outputs, and inspect the public Trust Report. Also rehearse a no-valid-reveal outcome and refund. The [demo runbook](docs/hackathon/DEMO-RUNBOOK.md) contains step-by-step instructions and evidence fields.
+
+### Choose an evaluation mode
+
+- **Source review:** inspect contracts, API routes, tests and documentation without installing the live chains.
+- **Isolated application evaluation:** use the `test` profile with a separate PostgreSQL database; no external blockchain writes, limited simulation and individually provisioned accounts. Follow the [test profile setup](docs/ENVIRONMENT-PROFILES.md#test-one-time-setup).
+- **Live testnet evaluation:** use `demo` with local Midnight, Cardano Preprod and dedicated testnet wallets. Follow the full installation procedure below. Verify actual transaction references and record the commit SHA; don't substitute simulated data for genuine chain evidence.
+
 ## Installation
 
 ### 1. Prerequisites
@@ -81,7 +165,7 @@ The reference installation is Windows 10/11 with Ubuntu WSL 2. Use a machine wit
 
 ### 2. Obtain and install the source
 
-Extract the complete project into an empty directory. Commands below use `D:\Workspace\CleanTender`; adapt every absolute Windows path and WSL mount path if your location differs.
+Clone this public repository using its GitHub **Code → HTTPS** URL, or download and extract the full source ZIP into an empty directory. Commands below use `D:\Workspace\CleanTender`; adapt every absolute Windows path and WSL mount path if your location differs.
 
 In PowerShell:
 
@@ -201,6 +285,27 @@ This runs the configured offline suites and frontend build/typecheck. It does no
 - Never expose demo credentials, database, wallet state, private receipts or blockchain service ports. Verify actual transaction history before retrying an uncertain write.
 - The prototype requires independent security review, production infrastructure, legal assessment and live acceptance before any real procurement use.
 
+## Project structure
+
+```text
+CleanTender/
+├── frontend/           Next.js web interface and UI regression tests
+├── backend/            FastAPI, ORM models, services, worker and migrations
+├── blockchain/         Aiken validators and Cardano transaction scripts
+├── midnight-hello/     Compact contract, local runtime and integration tests
+├── docs/               Architecture, operator, API and evaluation guides
+├── tests/              Isolated release verification tooling
+├── install-windows.ps1 Windows setup
+├── install-ubuntu.sh   Midnight runtime setup
+├── start-windows.ps1   Local profile launcher
+├── LICENSE             Apache License 2.0
+└── NOTICE              Project attribution and licensing information
+```
+
+## Future work and evaluation
+
+The next phase is to complete the live acceptance matrix, gather genuine role-based usability results and transaction evidence, strengthen independent key custody and cross-chain verification, and assess procurement and privacy obligations before real-world deployment. The proposed pilot would measure time to submit/reveal, task completion, authorization errors and payment reconciliation; no pilot outcomes, cost savings or production security certification are claimed.
+
 ## Documentation
 
 | Guide | Contents |
@@ -223,4 +328,6 @@ This runs the configured offline suites and frontend build/typecheck. It does no
 
 Project credit: [Achintha Sewmina Gamage (@Sewmina-as)](https://github.com/Sewmina-as).
 
-The project-wide redistribution license has not yet been specified. A public repository should include the owner-approved license before reuse rights are represented; third-party components retain their respective licenses.
+CleanTender's project-owned code is distributed under the [Apache License, Version 2.0](LICENSE). See [NOTICE](NOTICE) for attribution and third-party licensing information. Dependencies and separately licensed third-party materials retain their original terms. The license does not grant trademark rights in the project name or logo.
+
+Contributions are welcome through GitHub issues and pull requests. See [CONTRIBUTING.md](CONTRIBUTING.md) for reproducible change submissions and [SECURITY.md](SECURITY.md) for responsible reporting. Please do not include credentials, wallet secrets, private receipts or tender documents in public reports.

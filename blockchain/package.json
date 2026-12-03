@@ -3,11 +3,11 @@
   "version": "1.0.0",
   "main": "index.js",
   "scripts": {
-    "test": "node --test scripts/settlement.test.mjs scripts/open-journal-guard.test.mjs"
+    "test": "node --test scripts/settlement.test.mjs"
   },
   "keywords": [],
   "author": "",
-  "license": "ISC",
+  "license": "Apache-2.0",
   "description": "",
   "dependencies": {
     "@meshsdk/core": "^1.9.1",

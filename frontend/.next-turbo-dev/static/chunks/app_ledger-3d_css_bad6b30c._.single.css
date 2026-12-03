@@ -1,0 +1,80 @@
+/* [project]/app/ledger-3d.css [app-client] (css) */
+.ed-hero-media .ledger-3d {
+  opacity: 0;
+  pointer-events: none;
+  background: radial-gradient(at 54% 48%, #5146ab 0%, #25294f 45%, #191d36 76%);
+  width: 61%;
+  height: 100%;
+  transition: opacity .45s;
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  left: auto;
+  right: 0;
+  overflow: hidden;
+}
+
+.ledger-3d canvas {
+  pointer-events: none;
+  width: 100%;
+  height: 100%;
+  display: block;
+}
+
+.ed-hero-media .ledger-3d[data-ready="true"] {
+  opacity: 1;
+}
+
+.ed-hero-media:has(.ledger-3d[data-ready="true"]) > img {
+  opacity: 0;
+}
+
+.ed-hero-media > img {
+  transition: opacity .45s;
+}
+
+.ledger-hero-status {
+  color: #e0e2f4;
+  letter-spacing: .06em;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+  font-size: .77rem;
+  display: flex;
+}
+
+.ledger-motion-toggle {
+  color: #e8e9ff;
+  min-height: 44px;
+  font: inherit;
+  cursor: pointer;
+  background: rgba(23, 28, 54, .85);
+  border: 1px solid rgba(255, 255, 255, .314);
+  border-radius: 999px;
+  padding: 8px 15px;
+}
+
+.ledger-motion-toggle:hover {
+  background: #35355d;
+}
+
+.ledger-motion-toggle:focus-visible {
+  outline-offset: 3px;
+  outline: 2px solid #a9f6dc;
+}
+
+@media (max-width: 899px), (prefers-reduced-motion: reduce) {
+  .ed-hero-media .ledger-3d, .ledger-motion-toggle {
+    display: none;
+  }
+
+  .ed-hero-media > img {
+    transition: none;
+  }
+
+  .ed-hero-media:has(.ledger-3d[data-ready="true"]) > img {
+    opacity: .8;
+  }
+}
+
+/*# sourceMappingURL=app_ledger-3d_css_bad6b30c._.single.css.map*/

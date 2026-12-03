@@ -28,9 +28,9 @@
 **/private-state/
 **/wallet-state/
 
-# Local tooling and backup archives
-**/venv/
-**/.ruff_cache/
-*.zip
-!frontend/.env.local.example
-frontend/.next*-dev/
+# Local credentials and generated development state
+**/.next-dev/
+**/*.pem
+**/*.key
+**/.env.local
+**/node_modules/
