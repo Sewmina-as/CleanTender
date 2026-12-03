@@ -1,3 +1,4 @@
+<<<<<<< HEAD
 from datetime import datetime
 
 from pydantic import BaseModel, ConfigDict, Field
@@ -15,3 +16,13 @@ class MilestoneOut(BaseModel):
 
 class ReleasedIn(BaseModel):
     release_tx: str = Field(pattern=r"^[0-9a-fA-F]{64}$")
+=======
+from pydantic import BaseModel, ConfigDict
+
+from app.schemas.common import Hex64
+
+
+class ReleasedRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    release_tx: Hex64
+>>>>>>> fix-backend
