@@ -11,6 +11,7 @@ import "./trust-report.css";
 import "./workspace-refinement.css";
 import "./journey.css";
 import "./outcome.css";
+import "./prism.css";
 import ExperienceProvider from "./components/ExperienceProvider";
 import {brand} from "@/content/site";
 import SiteFooter from "./components/SiteFooter";
