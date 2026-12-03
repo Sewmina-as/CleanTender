@@ -1,0 +1,7 @@
+{
+  "terms": "[2,\"http://localhost:8000\",true,10000000,1795842900,1795843800,null,null,[[0,2000000],[1,3000000],[2,5000000]]]",
+  "contract": "bd3062c23fb940079b3687fd95353336794adfa83bf1d7a2abd8341c1018a5cc",
+  "lockSubmitting": false,
+  "escrowTx": "6c3becfb9b291037d67915b218786d86f8897dce63a11de752bf11e886019e12",
+  "published": true
+}

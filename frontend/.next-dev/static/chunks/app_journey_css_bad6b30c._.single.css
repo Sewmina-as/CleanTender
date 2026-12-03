@@ -1,0 +1,131 @@
+/* [project]/app/journey.css [app-client] (css) */
+.journey-panel {
+  border: 1px solid var(--line);
+  background: var(--surface);
+  color: var(--ink);
+  overflow-wrap: anywhere;
+  border-radius: 20px;
+  min-width: 0;
+  margin: 16px 0;
+  padding: max(16px, min(3vw, 28px));
+}
+
+.journey-heading {
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+  gap: 20px;
+  display: flex;
+}
+
+.journey-heading h2 {
+  margin: 6px 0;
+}
+
+.journey-heading p {
+  color: var(--muted);
+  margin: 0;
+}
+
+.journey-heading .btn {
+  flex-shrink: 0;
+}
+
+.journey-progress {
+  margin: 20px 0 12px;
+}
+
+.journey-progress label {
+  color: var(--ink);
+  justify-content: space-between;
+  gap: 12px;
+  font-weight: 600;
+  display: flex;
+}
+
+.journey-progress progress {
+  width: 100%;
+  height: 12px;
+  accent-color: var(--accent);
+  margin-top: 8px;
+}
+
+.journey-milestones {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 145px), 1fr));
+  gap: 9px;
+  margin: 12px 0;
+  padding: 0;
+  list-style: none;
+  display: grid;
+}
+
+.journey-milestones li {
+  border: 1px solid var(--line);
+  background: var(--surface-alt);
+  border-radius: 12px;
+  gap: 6px;
+  padding: 12px;
+  display: grid;
+}
+
+.journey-milestones li span {
+  color: var(--muted);
+  font-size: .83rem;
+}
+
+.journey-milestones li[data-stage="paid"] {
+  border-color: var(--ct-text-08715f);
+  color: var(--ct-text-08715f);
+}
+
+.journey-deliverable {
+  scroll-margin-top: 120px;
+}
+
+.journey-review {
+  border-top: 1px solid var(--line);
+  margin-top: 16px;
+  padding-top: 16px;
+}
+
+.journey-review h3 {
+  margin-top: 0;
+}
+
+.journey-panel :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.journey-review :focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+
+.journey-panel .btn, .journey-review .btn {
+  white-space: normal;
+}
+
+@media (max-width: 540px) {
+  .journey-heading {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .journey-heading .btn {
+    text-align: center;
+    width: 100%;
+  }
+
+  .journey-milestones {
+    grid-template-columns: 1fr 1fr;
+  }
+}
+
+@media (max-width: 350px) {
+  .journey-milestones {
+    grid-template-columns: 1fr;
+  }
+}
+
+/*# sourceMappingURL=app_journey_css_bad6b30c._.single.css.map*/
